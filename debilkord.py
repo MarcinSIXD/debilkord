@@ -1,43 +1,27 @@
 import tkinter as tk
 from tkinter import messagebox
-import threading
-import urllib.request
-import urllib.error
-import json
-import time
+import threading, urllib.request, json, time
 
-# Wklej tutaj adres serwera po wdrozeniu, np. https://debilkord.onrender.com
-SERVER_URL = "https://TU-WKLEJ-ADRES-SERWERA.onrender.com"
-
+SERVER_URL = "https://debilkord.onrender.com"
 POLL_SECONDS = 1.5
 last_id = 0
 nick = ""
 running = True
 
-def request_json(path, data=None, timeout=12):
+def request_json(path, data=None, timeout=15):
     url = SERVER_URL.rstrip("/") + path
-    headers = {"Content-Type": "application/json"}
     body = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=headers)
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as response:
         raw = response.read().decode("utf-8")
         return json.loads(raw) if raw else {}
 
 def show_chat():
     global nick, last_id
-
     nick = nick_entry.get().strip()[:24]
     if not nick:
         messagebox.showwarning("debilkord", "Wpisz nick.")
         return
-
-    if "TU-WKLEJ-ADRES" in SERVER_URL:
-        messagebox.showerror(
-            "Brak adresu serwera",
-            "Najpierw trzeba wdrożyć serwer i wkleić jego adres do SERVER_URL w pliku debilkord.py."
-        )
-        return
-
     try:
         request_json("/api/health")
     except Exception as e:
@@ -45,7 +29,8 @@ def show_chat():
         return
 
     root.title("debilkord - gadanie")
-    root.geometry("820x600")
+    root.geometry("1000x650")
+    root.minsize(760, 450)
     for widget in root.winfo_children():
         widget.destroy()
 
@@ -56,23 +41,55 @@ def show_chat():
     status = tk.Label(top, text="Połączono", fg="#8ee28e", bg="#202225")
     status.pack(side="right", padx=12)
 
-    body = tk.Frame(root, bg="#36393f")
-    body.pack(fill="both", expand=True)
+    main = tk.Frame(root, bg="#36393f")
+    main.pack(fill="both", expand=True)
 
-    canvas = tk.Canvas(body, bg="#36393f", highlightthickness=0)
-    scrollbar = tk.Scrollbar(body, orient="vertical", command=canvas.yview)
+    users_panel = tk.Frame(main, bg="#2f3136", width=205)
+    users_panel.pack(side="left", fill="y")
+    users_panel.pack_propagate(False)
+    tk.Label(users_panel, text="UŻYTKOWNICY", bg="#2f3136", fg="#b9bbbe",
+             font=("Arial", 10, "bold")).pack(anchor="w", padx=13, pady=(15, 8))
+    users_list = tk.Frame(users_panel, bg="#2f3136")
+    users_list.pack(fill="both", expand=True, padx=8, pady=(0, 10))
+    tk.Frame(main, bg="#202225", width=2).pack(side="left", fill="y")
+
+    chat_area = tk.Frame(main, bg="#36393f")
+    chat_area.pack(side="left", fill="both", expand=True)
+    messages_wrap = tk.Frame(chat_area, bg="#36393f")
+    messages_wrap.pack(fill="both", expand=True)
+    canvas = tk.Canvas(messages_wrap, bg="#36393f", highlightthickness=0)
+    scrollbar = tk.Scrollbar(messages_wrap, orient="vertical", command=canvas.yview)
     messages_frame = tk.Frame(canvas, bg="#36393f")
     window_id = canvas.create_window((0, 0), window=messages_frame, anchor="nw")
-
-    def resize_frame(event):
-        canvas.itemconfigure(window_id, width=event.width)
-    canvas.bind("<Configure>", resize_frame)
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
     messages_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
     canvas.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
     canvas.pack(side="left", fill="both", expand=True)
 
-    bottom = tk.Frame(root, bg="#202225", padx=10, pady=10)
+    def mouse_wheel(event):
+        if getattr(event, "delta", 0):
+            canvas.yview_scroll(int(-event.delta / 120), "units")
+        elif getattr(event, "num", None) == 4:
+            canvas.yview_scroll(-3, "units")
+        elif getattr(event, "num", None) == 5:
+            canvas.yview_scroll(3, "units")
+        return "break"
+
+    def bind_wheel(_event=None):
+        canvas.bind_all("<MouseWheel>", mouse_wheel)
+        canvas.bind_all("<Button-4>", mouse_wheel)
+        canvas.bind_all("<Button-5>", mouse_wheel)
+
+    def unbind_wheel(_event=None):
+        canvas.unbind_all("<MouseWheel>")
+        canvas.unbind_all("<Button-4>")
+        canvas.unbind_all("<Button-5>")
+
+    canvas.bind("<Enter>", bind_wheel)
+    canvas.bind("<Leave>", unbind_wheel)
+
+    bottom = tk.Frame(chat_area, bg="#202225", padx=10, pady=10)
     bottom.pack(fill="x")
     entry = tk.Entry(bottom, font=("Arial", 13))
     entry.pack(side="left", fill="x", expand=True, ipady=8)
@@ -81,42 +98,64 @@ def show_chat():
         row = tk.Frame(messages_frame, bg="#36393f")
         row.pack(fill="x", padx=12, pady=5)
         mine = message.get("nick") == nick
-        bubble_bg = "#5865f2" if mine else "#40444b"
-        anchor = "e" if mine else "w"
         label_text = f"(ty) :  {message.get('text', '')}" if mine else f"{message.get('nick', 'ktoś')} :  {message.get('text', '')}"
-        bubble = tk.Label(row, text=label_text, bg=bubble_bg, fg="white",
-                          font=("Arial", 12), padx=12, pady=8,
+        bubble = tk.Label(row, text=label_text, bg="#5865f2" if mine else "#40444b",
+                          fg="white", font=("Arial", 12), padx=12, pady=8,
                           wraplength=560, justify="left")
-        bubble.pack(side=anchor, padx=(80, 0) if mine else (0, 80))
+        bubble.pack(side="right" if mine else "left", padx=(80, 0) if mine else (0, 80))
         canvas.update_idletasks()
         canvas.yview_moveto(1)
+
+    def refresh_users(users):
+        for widget in users_list.winfo_children():
+            widget.destroy()
+        users.sort(key=lambda u: (not u.get("online", False), u.get("nick", "").lower()))
+        if not users:
+            tk.Label(users_list, text="Nikogo jeszcze nie ma", bg="#2f3136",
+                     fg="#888888", font=("Arial", 10)).pack(anchor="w", pady=4)
+            return
+        for user in users:
+            online = user.get("online", False)
+            line = tk.Frame(users_list, bg="#2f3136")
+            line.pack(fill="x", pady=3)
+            tk.Label(line, text="●", fg="#43b581" if online else "#747f8d",
+                     bg="#2f3136", font=("Arial", 11)).pack(side="left", padx=(4, 8))
+            name = user.get("nick", "nieznany")
+            if name == nick:
+                name += " (ty)"
+            tk.Label(line, text=name, fg="#dcddde" if online else "#92969c",
+                     bg="#2f3136", font=("Arial", 10)).pack(side="left")
 
     def send(event=None):
         text = entry.get().strip()
         if not text:
-            return
+            return "break"
         if len(text) > 1000:
             messagebox.showwarning("debilkord", "Wiadomość może mieć maksymalnie 1000 znaków.")
-            return
+            return "break"
         try:
             request_json("/api/messages", {"nick": nick, "text": text})
             entry.delete(0, tk.END)
         except Exception as e:
             status.config(text="Brak połączenia", fg="#ff7777")
             messagebox.showerror("Błąd wysyłania", str(e))
+        return "break"
 
     entry.bind("<Return>", send)
     tk.Button(bottom, text="WYŚLIJ", command=send, bg="#5865f2", fg="white",
               activebackground="#4752c4", relief="flat", padx=18, pady=8).pack(side="right", padx=(8, 0))
 
     def poll():
-        global last_id, running
+        global last_id
         while running:
             try:
+                request_json("/api/presence", {"nick": nick})
                 result = request_json(f"/api/messages?after={last_id}")
                 for message in result.get("messages", []):
                     last_id = max(last_id, int(message["id"]))
                     root.after(0, add_message, message)
+                people = request_json("/api/users")
+                root.after(0, refresh_users, people.get("users", []))
                 root.after(0, lambda: status.config(text="Połączono", fg="#8ee28e"))
             except Exception:
                 root.after(0, lambda: status.config(text="Łączenie...", fg="#ffcc66"))
