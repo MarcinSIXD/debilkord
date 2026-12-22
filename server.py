@@ -2,14 +2,28 @@ from flask import Flask, request, jsonify
 from threading import Lock
 from time import time
 import os
+import sqlite3
 
 app = Flask(__name__)
 messages = []
-users = {}
+DB_PATH = os.environ.get("PRESENCE_DB", os.path.join(os.path.dirname(__file__), "presence.sqlite3"))
+database = sqlite3.connect(DB_PATH, check_same_thread=False)
+database.execute("CREATE TABLE IF NOT EXISTS presence (nick TEXT PRIMARY KEY, seen REAL NOT NULL, offline INTEGER NOT NULL DEFAULT 0)")
+database.commit()
 next_id = 1
 lock = Lock()
 ONLINE_SECONDS = 45
 REMOVE_AFTER_SECONDS = 3 * 24 * 60 * 60
+
+def users_snapshot(now):
+    # Caller holds lock.
+    database.execute("DELETE FROM presence WHERE seen < ?", (now - REMOVE_AFTER_SECONDS,))
+    rows = database.execute("SELECT nick, seen, offline FROM presence").fetchall()
+    database.commit()
+    result = [{"nick": name, "online": not offline and now - seen <= ONLINE_SECONDS}
+              for name, seen, offline in rows]
+    result.sort(key=lambda u: (not u["online"], u["nick"].lower()))
+    return result
 
 @app.get("/")
 def home():
@@ -53,20 +67,26 @@ def update_presence():
         return jsonify({"error": "Nick jest wymagany."}), 400
     now = time()
     with lock:
-        users[nick] = now
-        for name in [n for n, seen in users.items() if now - seen > REMOVE_AFTER_SECONDS]:
-            del users[name]
+        database.execute("INSERT OR REPLACE INTO presence (nick, seen, offline) VALUES (?, ?, 0)", (nick, now))
+        database.commit()
+    return jsonify({"ok": True})
+
+@app.post("/api/offline")
+def mark_offline():
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()[:24]
+    if not nick:
+        return jsonify({"error": "Nick jest wymagany."}), 400
+    with lock:
+        database.execute("UPDATE presence SET offline = 1 WHERE nick = ?", (nick,))
+        database.commit()
     return jsonify({"ok": True})
 
 @app.get("/api/users")
 def get_users():
     now = time()
     with lock:
-        for name in [n for n, seen in users.items() if now - seen > REMOVE_AFTER_SECONDS]:
-            del users[name]
-        result = [{"nick": name, "online": now - seen <= ONLINE_SECONDS}
-                  for name, seen in users.items()]
-    result.sort(key=lambda u: (not u["online"], u["nick"].lower()))
+        result = users_snapshot(now)
     return jsonify({"users": result})
 
 if __name__ == "__main__":
