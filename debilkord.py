@@ -99,10 +99,33 @@ def show_chat():
         row.pack(fill="x", padx=12, pady=5)
         mine = message.get("nick") == nick
         label_text = f"(ty) :  {message.get('text', '')}" if mine else f"{message.get('nick', 'ktoś')} :  {message.get('text', '')}"
-        bubble = tk.Label(row, text=label_text, bg="#5865f2" if mine else "#40444b",
-                          fg="white", font=("Arial", 12), padx=12, pady=8,
+        bubble_color = "#5865f2" if mine else "#40444b"
+        # Keep the original label's size and appearance as the bubble container.
+        bubble = tk.Label(row, text=label_text, bg=bubble_color,
+                          fg=bubble_color, font=("Arial", 12), padx=12, pady=8,
                           wraplength=560, justify="left")
         bubble.pack(side="right" if mine else "left", padx=(80, 0) if mine else (0, 80))
+        selectable = tk.Text(bubble, bg=bubble_color, fg="white",
+                             font=("Arial", 12), wrap="word", borderwidth=0,
+                             highlightthickness=0, padx=0, pady=0,
+                             cursor="xterm", exportselection=False)
+        selectable.insert("1.0", label_text)
+        selectable.configure(state="disabled")
+        selectable.place(x=13, y=9, relwidth=1, relheight=1,
+                         width=-26, height=-18)
+
+        def copy_text(_event=None):
+            try:
+                selected = selectable.get("sel.first", "sel.last")
+            except tk.TclError:
+                return "break"
+            root.clipboard_clear()
+            root.clipboard_append(selected)
+            return "break"
+
+        selectable.bind("<Control-c>", copy_text)
+        selectable.bind("<Control-a>", lambda event: (
+            selectable.tag_add("sel", "1.0", "end-1c"), "break")[1])
         canvas.update_idletasks()
         canvas.yview_moveto(1)
 
