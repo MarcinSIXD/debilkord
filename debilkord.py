@@ -100,19 +100,22 @@ def show_chat():
         mine = message.get("nick") == nick
         label_text = f"(ty) :  {message.get('text', '')}" if mine else f"{message.get('nick', 'ktoś')} :  {message.get('text', '')}"
         bubble_color = "#5865f2" if mine else "#40444b"
-        # Keep the original label's size and appearance as the bubble container.
-        bubble = tk.Label(row, text=label_text, bg=bubble_color,
-                          fg=bubble_color, font=("Arial", 12), padx=12, pady=8,
-                          wraplength=560, justify="left")
+        # Measure the original label to retain its bubble dimensions.
+        measure = tk.Label(row, text=label_text, bg=bubble_color,
+                           fg="white", font=("Arial", 12), padx=12, pady=8,
+                           wraplength=560, justify="left")
+        measure.update_idletasks()
+        width, height = measure.winfo_reqwidth(), measure.winfo_reqheight()
+        measure.destroy()
+        bubble = tk.Frame(row, bg=bubble_color, width=width, height=height)
         bubble.pack(side="right" if mine else "left", padx=(80, 0) if mine else (0, 80))
         selectable = tk.Text(bubble, bg=bubble_color, fg="white",
                              font=("Arial", 12), wrap="word", borderwidth=0,
-                             highlightthickness=0, padx=0, pady=0,
+                             highlightthickness=0, padx=12, pady=8,
                              cursor="xterm", exportselection=False)
         selectable.insert("1.0", label_text)
         selectable.configure(state="disabled")
-        selectable.place(x=13, y=9, relwidth=1, relheight=1,
-                         width=-26, height=-18)
+        selectable.place(x=0, y=0, relwidth=1, relheight=1)
 
         def copy_text(_event=None):
             try:
