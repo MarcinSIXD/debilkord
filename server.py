@@ -9,7 +9,7 @@ users = {}
 next_id = 1
 lock = Lock()
 ONLINE_SECONDS = 45
-REMOVE_AFTER_SECONDS = 3600
+REMOVE_AFTER_SECONDS = 3 * 24 * 60 * 60
 
 @app.get("/")
 def home():
