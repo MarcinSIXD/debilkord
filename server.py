@@ -11,15 +11,6 @@ lock = Lock()
 ONLINE_SECONDS = 45
 REMOVE_AFTER_SECONDS = 3600
 
-def users_snapshot(now):
-    # Caller holds lock so presence updates and cleanup stay consistent.
-    for name in [n for n, seen in users.items() if now - seen > REMOVE_AFTER_SECONDS]:
-        del users[name]
-    result = [{"nick": name, "online": now - seen <= ONLINE_SECONDS}
-              for name, seen in users.items()]
-    result.sort(key=lambda u: (not u["online"], u["nick"].lower()))
-    return result
-
 @app.get("/")
 def home():
     return "Debilkord server is running."
@@ -63,14 +54,19 @@ def update_presence():
     now = time()
     with lock:
         users[nick] = now
-        result = users_snapshot(now)
-    return jsonify({"ok": True, "users": result})
+        for name in [n for n, seen in users.items() if now - seen > REMOVE_AFTER_SECONDS]:
+            del users[name]
+    return jsonify({"ok": True})
 
 @app.get("/api/users")
 def get_users():
     now = time()
     with lock:
-        result = users_snapshot(now)
+        for name in [n for n, seen in users.items() if now - seen > REMOVE_AFTER_SECONDS]:
+            del users[name]
+        result = [{"nick": name, "online": now - seen <= ONLINE_SECONDS}
+                  for name, seen in users.items()]
+    result.sort(key=lambda u: (not u["online"], u["nick"].lower()))
     return jsonify({"users": result})
 
 if __name__ == "__main__":
