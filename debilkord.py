@@ -1,6 +1,7 @@
 import tkinter as tk
 from tkinter import messagebox
 import threading, urllib.request, json, time
+import queue
 
 SERVER_URL = "https://debilkord.onrender.com"
 POLL_SECONDS = 1.5
@@ -62,7 +63,7 @@ def show_chat():
     messages_frame = tk.Frame(canvas, bg="#36393f")
     window_id = canvas.create_window((0, 0), window=messages_frame, anchor="nw")
     canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
-    messages_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    messages_frame.bind("<Configure>", lambda e: root.after_idle(update_scroll))
     canvas.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
     canvas.pack(side="left", fill="both", expand=True)
@@ -104,7 +105,6 @@ def show_chat():
         measure = tk.Label(row, text=label_text, bg=bubble_color,
                            fg="white", font=("Arial", 12), padx=12, pady=8,
                            wraplength=560, justify="left")
-        measure.update_idletasks()
         width, height = measure.winfo_reqwidth(), measure.winfo_reqheight()
         measure.destroy()
         bubble = tk.Frame(row, bg=bubble_color, width=width, height=height)
@@ -129,8 +129,6 @@ def show_chat():
         selectable.bind("<Control-c>", copy_text)
         selectable.bind("<Control-a>", lambda event: (
             selectable.tag_add("sel", "1.0", "end-1c"), "break")[1])
-        canvas.update_idletasks()
-        canvas.yview_moveto(1)
 
     def refresh_users(users):
         for widget in users_list.winfo_children():
@@ -171,6 +169,38 @@ def show_chat():
     tk.Button(bottom, text="WYŚLIJ", command=send, bg="#5865f2", fg="white",
               activebackground="#4752c4", relief="flat", padx=18, pady=8).pack(side="right", padx=(8, 0))
 
+    events = queue.Queue()
+    follow_bottom = True
+
+    def update_scroll():
+        bounds = canvas.bbox("all")
+        if bounds:
+            canvas.configure(scrollregion=bounds)
+            if follow_bottom:
+                canvas.yview_moveto(1)
+
+    def drain_events():
+        nonlocal follow_bottom
+        follow_bottom = canvas.yview()[1] >= 0.98
+        added = False
+        # Limit each batch so the window remains responsive.
+        for _ in range(50):
+            try:
+                kind, value = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "message":
+                add_message(value)
+                added = True
+            elif kind == "users":
+                refresh_users(value)
+            elif kind == "status":
+                status.config(text=value[0], fg=value[1])
+        if added:
+            root.after_idle(update_scroll)
+        if running:
+            root.after(100, drain_events)
+
     def poll():
         global last_id
         while running:
@@ -179,20 +209,26 @@ def show_chat():
                 result = request_json(f"/api/messages?after={last_id}")
                 for message in result.get("messages", []):
                     last_id = max(last_id, int(message["id"]))
-                    root.after(0, add_message, message)
+                    events.put(("message", message))
                 people = request_json("/api/users")
-                root.after(0, refresh_users, people.get("users", []))
-                root.after(0, lambda: status.config(text="Połączono", fg="#8ee28e"))
+                events.put(("users", people.get("users", [])))
+                events.put(("status", ("Połączono", "#8ee28e")))
             except Exception:
-                root.after(0, lambda: status.config(text="Łączenie...", fg="#ffcc66"))
+                events.put(("status", ("Łączenie...", "#ffcc66")))
             time.sleep(POLL_SECONDS)
 
+    root.after(100, drain_events)
     threading.Thread(target=poll, daemon=True).start()
     entry.focus_set()
 
 def close_app():
     global running
     running = False
+    if nick:
+        try:
+            request_json("/api/offline", {"nick": nick}, timeout=2)
+        except Exception:
+            pass
     root.destroy()
 
 root = tk.Tk()
