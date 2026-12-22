@@ -1,7 +1,6 @@
 import tkinter as tk
 from tkinter import messagebox
 import threading, urllib.request, json, time
-import queue
 
 SERVER_URL = "https://debilkord.onrender.com"
 POLL_SECONDS = 1.5
@@ -58,40 +57,37 @@ def show_chat():
     chat_area.pack(side="left", fill="both", expand=True)
     messages_wrap = tk.Frame(chat_area, bg="#36393f")
     messages_wrap.pack(fill="both", expand=True)
-    chat_text = tk.Text(messages_wrap, bg="#36393f", fg="white",
-                        font=("Arial", 12), wrap="word", borderwidth=0,
-                        highlightthickness=0, padx=14, pady=10,
-                        cursor="xterm", exportselection=False)
-    scrollbar = tk.Scrollbar(messages_wrap, orient="vertical", command=chat_text.yview)
-    chat_text.configure(yscrollcommand=scrollbar.set, state="disabled")
-    chat_text.tag_configure("mine", background="#5865f2", foreground="white",
-                            justify="right", lmargin1=60, lmargin2=60,
-                            rmargin=8, spacing1=5, spacing3=5)
-    chat_text.tag_configure("other", background="#40444b", foreground="white",
-                            justify="left", lmargin1=8, lmargin2=8,
-                            rmargin=60, spacing1=5, spacing3=5)
+    canvas = tk.Canvas(messages_wrap, bg="#36393f", highlightthickness=0)
+    scrollbar = tk.Scrollbar(messages_wrap, orient="vertical", command=canvas.yview)
+    messages_frame = tk.Frame(canvas, bg="#36393f")
+    window_id = canvas.create_window((0, 0), window=messages_frame, anchor="nw")
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
+    messages_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
-    chat_text.pack(side="left", fill="both", expand=True)
+    canvas.pack(side="left", fill="both", expand=True)
 
-    def select_all(_event):
-        chat_text.tag_add("sel", "1.0", "end-1c")
+    def mouse_wheel(event):
+        if getattr(event, "delta", 0):
+            canvas.yview_scroll(int(-event.delta / 120), "units")
+        elif getattr(event, "num", None) == 4:
+            canvas.yview_scroll(-3, "units")
+        elif getattr(event, "num", None) == 5:
+            canvas.yview_scroll(3, "units")
         return "break"
 
-    chat_text.bind("<Control-a>", select_all)
-    def copy_selection(_event=None):
-        try:
-            selected = chat_text.get("sel.first", "sel.last")
-        except tk.TclError:
-            return "break"
-        root.clipboard_clear()
-        root.clipboard_append(selected)
-        return "break"
+    def bind_wheel(_event=None):
+        canvas.bind_all("<MouseWheel>", mouse_wheel)
+        canvas.bind_all("<Button-4>", mouse_wheel)
+        canvas.bind_all("<Button-5>", mouse_wheel)
 
-    chat_text.bind("<Control-c>", copy_selection)
-    menu = tk.Menu(chat_text, tearoff=False)
-    menu.add_command(label="Kopiuj", command=copy_selection)
-    menu.add_command(label="Zaznacz wszystko", command=lambda: select_all(None))
-    chat_text.bind("<Button-3>", lambda event: menu.tk_popup(event.x_root, event.y_root))
+    def unbind_wheel(_event=None):
+        canvas.unbind_all("<MouseWheel>")
+        canvas.unbind_all("<Button-4>")
+        canvas.unbind_all("<Button-5>")
+
+    canvas.bind("<Enter>", bind_wheel)
+    canvas.bind("<Leave>", unbind_wheel)
 
     bottom = tk.Frame(chat_area, bg="#202225", padx=10, pady=10)
     bottom.pack(fill="x")
@@ -99,14 +95,16 @@ def show_chat():
     entry.pack(side="left", fill="x", expand=True, ipady=8)
 
     def add_message(message):
-        at_bottom = chat_text.yview()[1] >= 0.98
+        row = tk.Frame(messages_frame, bg="#36393f")
+        row.pack(fill="x", padx=12, pady=5)
         mine = message.get("nick") == nick
         label_text = f"(ty) :  {message.get('text', '')}" if mine else f"{message.get('nick', 'ktoś')} :  {message.get('text', '')}"
-        chat_text.configure(state="normal")
-        chat_text.insert("end", label_text + "\n", "mine" if mine else "other")
-        chat_text.configure(state="disabled")
-        if at_bottom:
-            chat_text.see("end")
+        bubble = tk.Label(row, text=label_text, bg="#5865f2" if mine else "#40444b",
+                          fg="white", font=("Arial", 12), padx=12, pady=8,
+                          wraplength=560, justify="left")
+        bubble.pack(side="right" if mine else "left", padx=(80, 0) if mine else (0, 80))
+        canvas.update_idletasks()
+        canvas.yview_moveto(1)
 
     def refresh_users(users):
         for widget in users_list.winfo_children():
@@ -147,46 +145,22 @@ def show_chat():
     tk.Button(bottom, text="WYŚLIJ", command=send, bg="#5865f2", fg="white",
               activebackground="#4752c4", relief="flat", padx=18, pady=8).pack(side="right", padx=(8, 0))
 
-    events = queue.Queue()
-
-    def apply_events():
-        try:
-            while True:
-                kind, value = events.get_nowait()
-                if kind == "message":
-                    add_message(value)
-                elif kind == "users":
-                    refresh_users(value)
-                elif kind == "status":
-                    status.config(text=value[0], fg=value[1])
-        except queue.Empty:
-            pass
-        if running:
-            root.after(100, apply_events)
-
     def poll():
         global last_id
         while running:
-            connected = True
             try:
-                presence = request_json("/api/presence", {"nick": nick})
-                # Also support servers that do not return the user list here.
-                people = presence if "users" in presence else request_json("/api/users")
-                events.put(("users", people.get("users", [])))
-            except Exception:
-                connected = False
-            try:
+                request_json("/api/presence", {"nick": nick})
                 result = request_json(f"/api/messages?after={last_id}")
                 for message in result.get("messages", []):
                     last_id = max(last_id, int(message["id"]))
-                    events.put(("message", message))
+                    root.after(0, add_message, message)
+                people = request_json("/api/users")
+                root.after(0, refresh_users, people.get("users", []))
+                root.after(0, lambda: status.config(text="Połączono", fg="#8ee28e"))
             except Exception:
-                connected = False
-            events.put(("status", ("Połączono", "#8ee28e") if connected
-                        else ("Łączenie...", "#ffcc66")))
+                root.after(0, lambda: status.config(text="Łączenie...", fg="#ffcc66"))
             time.sleep(POLL_SECONDS)
 
-    root.after(100, apply_events)
     threading.Thread(target=poll, daemon=True).start()
     entry.focus_set()
 
