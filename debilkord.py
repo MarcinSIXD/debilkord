@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import messagebox
 import threading, urllib.request, json, time
 import queue
+from datetime import datetime
 
 SERVER_URL = "https://debilkord.onrender.com"
 POLL_SECONDS = 1.5
@@ -95,6 +96,16 @@ def show_chat():
     entry = tk.Entry(bottom, font=("Arial", 13))
     entry.pack(side="left", fill="x", expand=True, ipady=8)
 
+    timestamps = []
+    stamp_day = datetime.now().date()
+
+    def update_timestamps():
+        nonlocal stamp_day
+        stamp_day = datetime.now().date()
+        for label, sent in timestamps:
+            short = sent.strftime("%H.%M") if sent.date() == stamp_day else sent.strftime("%d.%m.%Yr")
+            label.config(text=short)
+
     def add_message(message):
         row = tk.Frame(messages_frame, bg="#36393f")
         row.pack(fill="x", padx=12, pady=5)
@@ -108,7 +119,32 @@ def show_chat():
         width, height = measure.winfo_reqwidth(), measure.winfo_reqheight()
         measure.destroy()
         bubble = tk.Frame(row, bg=bubble_color, width=width, height=height)
-        bubble.pack(side="right" if mine else "left", padx=(80, 0) if mine else (0, 80))
+        bubble.pack(side="right" if mine else "left")
+
+        # Czas serwera jest znacznikiem Unix. Wyświetlamy go w lokalnej strefie.
+        try:
+            sent = datetime.fromtimestamp(float(message["created"]))
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            sent = None
+        if sent is not None:
+            today = sent.date() == datetime.now().date()
+            clock = sent.strftime("%H.%M")
+            date = sent.strftime("%d.%m.%Y")
+            short = clock if today else date + "r"
+            stamp = tk.Label(row, text=short, bg="#36393f", fg="#92969c",
+                             font=("Arial", 9), cursor="arrow")
+            stamp.pack(side="right" if mine else "left", anchor="s", padx=5)
+            timestamps.append((stamp, sent))
+
+            def show_stamp(_event):
+                if sent.date() != datetime.now().date():
+                    stamp.config(text=f"{date} [godz. {clock}]")
+
+            def hide_stamp(_event):
+                stamp.config(text=clock if sent.date() == datetime.now().date() else date + "r")
+
+            stamp.bind("<Enter>", show_stamp)
+            stamp.bind("<Leave>", hide_stamp)
         selectable = tk.Text(bubble, bg=bubble_color, fg="white",
                              font=("Arial", 12), wrap="word", borderwidth=0,
                              highlightthickness=0, padx=12, pady=8,
@@ -181,6 +217,8 @@ def show_chat():
 
     def drain_events():
         nonlocal follow_bottom
+        if datetime.now().date() != stamp_day:
+            update_timestamps()
         follow_bottom = canvas.yview()[1] >= 0.98
         added = False
         # Limit each batch so the window remains responsive.
