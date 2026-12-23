@@ -1,6 +1,7 @@
 import tkinter as tk
 from tkinter import messagebox
 import threading, urllib.request, json, time
+from urllib.parse import quote
 import queue
 from datetime import datetime
 
@@ -258,6 +259,7 @@ def show_chat():
     root.after(100, drain_events)
     threading.Thread(target=poll, daemon=True).start()
     entry.focus_set()
+    return True
 
 def close_app():
     global running
@@ -270,16 +272,104 @@ def close_app():
     root.destroy()
 
 root = tk.Tk()
-root.title("debilkord")
-root.geometry("360x190")
+root.title("debilkord - login")
+root.geometry("460x300")
 root.resizable(False, False)
 root.configure(bg="#202225")
 tk.Label(root, text="wpisz nik", font=("Arial", 18, "bold"),
          fg="white", bg="#202225").pack(pady=(28, 16))
 nick_entry = tk.Entry(root, font=("Arial", 14), justify="center")
 nick_entry.pack(ipady=5, padx=35, fill="x")
-nick_entry.bind("<Return>", lambda event: show_chat())
-tk.Button(root, text="WEJDŹ", command=show_chat, bg="#5865f2", fg="white",
-          relief="flat", padx=20, pady=7).pack(pady=15)
+
+login_results = queue.Queue()
+check_timer = None
+checked_nick = None
+login_open = True
+
+def enter_account(create=False):
+    global login_open
+    name = nick_entry.get().strip()
+    if not name or len(name) > 24 or name != checked_nick:
+        return
+    try:
+        if create:
+            request_json("/api/accounts", {"nick": name})
+        else:
+            result = request_json("/api/accounts/check?nick=" + quote(name, safe=""))
+            if not result.get("exists"):
+                check_changed()
+                return
+        if show_chat():
+            login_open = False
+        else:
+            check_changed()
+    except Exception as e:
+        messagebox.showerror("Błąd konta", str(e))
+        check_changed()
+
+login_button = tk.Button(root, text="ZALOGUJ", command=enter_account,
+                         bg="#5865f2", fg="white", relief="flat", padx=24, pady=7,
+                         state="disabled")
+login_button.pack(pady=(15, 5))
+create_button = tk.Button(root, text="stwórz konto", command=lambda: enter_account(True),
+                          bg="#43b581", fg="white", relief="flat", padx=20, pady=7,
+                          state="disabled")
+create_button.pack(pady=5)
+login_status = tk.Label(root, text="", bg="#202225", fg="#b9bbbe")
+login_status.pack(pady=4)
+
+def check_changed(*_):
+    global check_timer, checked_nick
+    checked_nick = None
+    login_button.config(state="disabled")
+    create_button.config(state="disabled")
+    if check_timer is not None:
+        root.after_cancel(check_timer)
+        check_timer = None
+    name = nick_entry.get().strip()
+    if not name or len(name) > 24:
+        login_status.config(text="Wpisz nick (1–24 znaki).")
+        return
+    login_status.config(text="Sprawdzanie konta...")
+    def start_check():
+        global check_timer
+        check_timer = None
+        def worker():
+            try:
+                exists = request_json("/api/accounts/check?nick=" + quote(name, safe=""))["exists"]
+                login_results.put((name, exists))
+            except Exception:
+                login_results.put((name, None))
+        threading.Thread(target=worker, daemon=True).start()
+    check_timer = root.after(300, start_check)
+
+def receive_login_results():
+    global checked_nick
+    if not login_open:
+        return
+    while True:
+        try:
+            name, exists = login_results.get_nowait()
+        except queue.Empty:
+            break
+        if name != nick_entry.get().strip():
+            continue
+        if exists is None:
+            checked_nick = None
+            login_button.config(state="disabled")
+            create_button.config(state="disabled")
+            login_status.config(text="Brak połączenia. Zmień nick, aby ponowić.")
+        else:
+            checked_nick = name
+            login_button.config(state="normal" if exists else "disabled")
+            create_button.config(state="disabled" if exists else "normal")
+            login_status.config(text="Konto istnieje." if exists else "Możesz utworzyć konto.")
+    root.after(100, receive_login_results)
+
+nick_entry.bind("<KeyRelease>", check_changed)
+nick_entry.bind("<<Paste>>", lambda e: root.after_idle(check_changed))
+nick_entry.bind("<Return>", lambda e: login_button.invoke() if login_button["state"] == "normal" else None)
+check_changed()
+root.after(100, receive_login_results)
 root.protocol("WM_DELETE_WINDOW", close_app)
 root.mainloop()
