@@ -3,40 +3,7 @@ from tkinter import messagebox
 import threading, urllib.request, json, time
 from urllib.parse import quote
 import queue
-import re
 from datetime import datetime
-from functools import lru_cache
-
-EMOJI_PATTERN = re.compile(
-    r"([\U0001F1E6-\U0001F1FF]{2}|[\U0001F000-\U0001FAFF\u2600-\u27BF]"
-    r"[\uFE0F\U0001F3FB-\U0001F3FF]*(?:\u200D[\U0001F000-\U0001FAFF\u2600-\u27BF]"
-    r"[\uFE0F\U0001F3FB-\U0001F3FF]*)*)"
-)
-
-@lru_cache(maxsize=1)
-def color_emoji_font():
-    try:
-        import os
-        from PIL import ImageFont
-        path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "seguiemj.ttf")
-        return ImageFont.truetype(path, 20)
-    except (ImportError, OSError):
-        return None
-
-def emoji_picture(symbol, master):
-    font = color_emoji_font()
-    if font is None:
-        return None
-    try:
-        from PIL import Image, ImageDraw, ImageTk
-        left, top, right, bottom = font.getbbox(symbol)
-        if right <= left or bottom <= top:
-            return None
-        image = Image.new("RGBA", (right - left, bottom - top))
-        ImageDraw.Draw(image).text((-left, -top), symbol, font=font, embedded_color=True)
-        return ImageTk.PhotoImage(image, master=master)
-    except (ImportError, OSError, ValueError):
-        return None
 
 SERVER_URL = "https://debilkord.onrender.com"
 MAX_NICK_LENGTH = 24
@@ -66,7 +33,7 @@ def show_chat():
         return
 
     root.title("debilkord - gadanie")
-    root.geometry("1000x650")
+    root.geometry("1200x700")
     root.minsize(760, 450)
     for widget in root.winfo_children():
         widget.destroy()
@@ -184,26 +151,13 @@ def show_chat():
                              font=("Arial", 12), wrap="word", borderwidth=0,
                              highlightthickness=0, padx=12, pady=8,
                              cursor="xterm", exportselection=False)
-        emoji_images = []
-        image_symbols = {}
-        for part in EMOJI_PATTERN.split(label_text):
-            if part:
-                picture = emoji_picture(part, selectable) if EMOJI_PATTERN.fullmatch(part) else None
-                if picture is None:
-                    selectable.insert("end", part)
-                else:
-                    emoji_images.append(picture)
-                    name = selectable.image_create("end", image=picture, align="center")
-                    image_symbols[name] = part
-        selectable.emoji_images = emoji_images
+        selectable.insert("1.0", label_text)
         selectable.configure(state="disabled")
         selectable.place(x=0, y=0, relwidth=1, relheight=1)
 
         def copy_text(_event=None):
             try:
-                pieces = selectable.dump("sel.first", "sel.last", text=True, image=True)
-                selected = "".join(value if kind == "text" else image_symbols.get(value, "")
-                                   for kind, value, _index in pieces)
+                selected = selectable.get("sel.first", "sel.last")
             except tk.TclError:
                 return "break"
             root.clipboard_clear()
