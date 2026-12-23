@@ -9,9 +9,34 @@ messages = []
 DB_PATH = os.environ.get("PRESENCE_DB", os.path.join(os.path.dirname(__file__), "presence.sqlite3"))
 database = sqlite3.connect(DB_PATH, check_same_thread=False)
 database.execute("CREATE TABLE IF NOT EXISTS presence (nick TEXT PRIMARY KEY, seen REAL NOT NULL, offline INTEGER NOT NULL DEFAULT 0)")
+database.execute("CREATE TABLE IF NOT EXISTS accounts (nick TEXT PRIMARY KEY)")
 database.commit()
 next_id = 1
 lock = Lock()
+
+@app.get("/api/accounts/check")
+def check_account():
+    nick = request.args.get("nick", "").strip()
+    if not nick or len(nick) > 24:
+        return jsonify({"error": "Nick musi mieć od 1 do 24 znaków."}), 400
+    with lock:
+        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (nick,)).fetchone() is not None
+    return jsonify({"exists": exists})
+
+@app.post("/api/accounts")
+def create_account():
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()
+    if not nick or len(nick) > 24:
+        return jsonify({"error": "Nick musi mieć od 1 do 24 znaków."}), 400
+    with lock:
+        try:
+            database.execute("INSERT INTO accounts (nick) VALUES (?)", (nick,))
+            database.commit()
+        except sqlite3.IntegrityError:
+            database.rollback()
+            return jsonify({"error": "Takie konto już istnieje."}), 409
+    return jsonify({"ok": True})
 ONLINE_SECONDS = 45
 REMOVE_AFTER_SECONDS = 3 * 24 * 60 * 60
 
