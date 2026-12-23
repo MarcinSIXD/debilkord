@@ -6,6 +6,7 @@ import queue
 from datetime import datetime
 
 SERVER_URL = "https://debilkord.onrender.com"
+MAX_NICK_LENGTH = 24
 POLL_SECONDS = 1.5
 last_id = 0
 nick = ""
@@ -21,7 +22,7 @@ def request_json(path, data=None, timeout=15):
 
 def show_chat():
     global nick, last_id
-    nick = nick_entry.get().strip()[:24]
+    nick = nick_entry.get().strip()
     if not nick:
         messagebox.showwarning("debilkord", "Wpisz nick.")
         return
@@ -32,7 +33,7 @@ def show_chat():
         return
 
     root.title("debilkord - gadanie")
-    root.geometry("1000x650")
+    root.geometry("1200x700")
     root.minsize(760, 450)
     for widget in root.winfo_children():
         widget.destroy()
@@ -279,6 +280,7 @@ root.configure(bg="#202225")
 tk.Label(root, text="wpisz nik", font=("Arial", 18, "bold"),
          fg="white", bg="#202225").pack(pady=(28, 16))
 nick_entry = tk.Entry(root, font=("Arial", 14), justify="center")
+nick_entry.configure(validate="key", validatecommand=(root.register(lambda proposed: len(proposed) <= 24), "%P"))
 nick_entry.pack(ipady=5, padx=35, fill="x")
 
 login_results = queue.Queue()
@@ -289,7 +291,7 @@ login_open = True
 def enter_account(create=False):
     global login_open
     name = nick_entry.get().strip()
-    if not name or len(name) > 24 or name != checked_nick:
+    if not name or len(name) > MAX_NICK_LENGTH or name != checked_nick:
         return
     try:
         if create:
@@ -327,8 +329,8 @@ def check_changed(*_):
         root.after_cancel(check_timer)
         check_timer = None
     name = nick_entry.get().strip()
-    if not name or len(name) > 24:
-        login_status.config(text="Wpisz nick (1–24 znaki).")
+    if not name or len(name) > MAX_NICK_LENGTH:
+        login_status.config(text=f"Wpisz nick (1–{MAX_NICK_LENGTH} znaków).")
         return
     login_status.config(text="Sprawdzanie konta...")
     def start_check():
