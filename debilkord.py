@@ -215,7 +215,7 @@ def show_chat():
     def open_groups_window():
         groups_window = tk.Toplevel(root)
         groups_window.title("debilkord - grupy")
-        groups_window.geometry("420x420")
+        groups_window.geometry("420x720")
         groups_window.minsize(360, 330)
         groups_window.configure(bg="#202225")
         groups_window.transient(root)
