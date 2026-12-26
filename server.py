@@ -10,6 +10,8 @@ DB_PATH = os.environ.get("PRESENCE_DB", os.path.join(os.path.dirname(__file__), 
 database = sqlite3.connect(DB_PATH, check_same_thread=False)
 database.execute("CREATE TABLE IF NOT EXISTS presence (nick TEXT PRIMARY KEY, seen REAL NOT NULL, offline INTEGER NOT NULL DEFAULT 0)")
 database.execute("CREATE TABLE IF NOT EXISTS accounts (nick TEXT PRIMARY KEY)")
+database.execute("CREATE TABLE IF NOT EXISTS chat_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)")
+database.execute("CREATE TABLE IF NOT EXISTS group_members (group_id INTEGER NOT NULL, nick TEXT NOT NULL, PRIMARY KEY (group_id, nick))")
 database.commit()
 next_id = 1
 lock = Lock()
@@ -64,8 +66,17 @@ def get_messages():
         after = int(request.args.get("after", "0"))
     except ValueError:
         after = 0
+    raw_group_id = request.args.get("group_id")
+    try:
+        group_id = int(raw_group_id) if raw_group_id else None
+    except ValueError:
+        return jsonify({"error": "Nieprawidłowa grupa."}), 400
     with lock:
-        result = [m for m in messages if m["id"] > after]
+        if group_id is not None:
+            member = database.execute("SELECT 1 FROM group_members WHERE group_id = ? AND nick = ?", (group_id, request.args.get("nick", ""))).fetchone()
+            if not member:
+                return jsonify({"error": "Nie należysz do tej grupy."}), 403
+        result = [m for m in messages if m["id"] > after and m.get("group_id") == group_id]
     return jsonify({"messages": result})
 
 @app.post("/api/messages")
@@ -74,15 +85,75 @@ def post_message():
     data = request.get_json(silent=True) or {}
     nick = str(data.get("nick", "")).strip()[:24]
     text = str(data.get("text", "")).strip()[:1000]
+    raw_group_id = data.get("group_id")
+    try:
+        group_id = int(raw_group_id) if raw_group_id is not None else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "Nieprawidłowa grupa."}), 400
     if not nick or not text:
         return jsonify({"error": "Nick i wiadomość są wymagane."}), 400
     with lock:
-        message = {"id": next_id, "nick": nick, "text": text, "created": int(time())}
+        if group_id is not None:
+            member = database.execute("SELECT 1 FROM group_members WHERE group_id = ? AND nick = ?", (group_id, nick)).fetchone()
+            if not member:
+                return jsonify({"error": "Nie należysz do tej grupy."}), 403
+        message = {"id": next_id, "nick": nick, "text": text, "created": int(time()), "group_id": group_id}
         next_id += 1
         messages.append(message)
         if len(messages) > 300:
             del messages[:-300]
     return jsonify({"ok": True, "id": message["id"]})
+
+@app.get("/api/groups")
+def get_groups():
+    with lock:
+        rows = database.execute("SELECT id, name FROM chat_groups ORDER BY name COLLATE NOCASE").fetchall()
+        result = []
+        for group_id, name in rows:
+            members = [row[0] for row in database.execute(
+                "SELECT nick FROM group_members WHERE group_id = ? ORDER BY nick COLLATE NOCASE", (group_id,)
+            ).fetchall()]
+            result.append({"id": group_id, "name": name, "members": members})
+    return jsonify({"groups": result})
+
+@app.post("/api/groups")
+def create_group():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name", "")).strip()
+    creator = str(data.get("nick", "")).strip()[:24]
+    if not name or len(name) > 14:
+        return jsonify({"error": "Nazwa grupy musi mieć od 1 do 14 znaków."}), 400
+    if not creator:
+        return jsonify({"error": "Nick jest wymagany."}), 400
+    requested = data.get("members", [])
+    if not isinstance(requested, list):
+        return jsonify({"error": "Nieprawidłowa lista osób."}), 400
+    members = {str(person).strip()[:24] for person in requested if str(person).strip()}
+    members.add(creator)
+    with lock:
+        try:
+            database.execute("INSERT INTO chat_groups (name) VALUES (?)", (name,))
+            group_id = database.execute("SELECT last_insert_rowid()").fetchone()[0]
+            for person in members:
+                database.execute("INSERT OR IGNORE INTO group_members (group_id, nick) VALUES (?, ?)", (group_id, person))
+            database.commit()
+        except sqlite3.IntegrityError:
+            database.rollback()
+            return jsonify({"error": "Grupa o tej nazwie już istnieje."}), 409
+    return jsonify({"ok": True, "id": group_id, "name": name, "members": sorted(members, key=str.lower)})
+
+@app.post("/api/groups/<int:group_id>/join")
+def join_group(group_id):
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()[:24]
+    with lock:
+        exists = database.execute("SELECT 1 FROM chat_groups WHERE id = ?", (group_id,)).fetchone()
+        member = database.execute("SELECT 1 FROM group_members WHERE group_id = ? AND nick = ?", (group_id, nick)).fetchone()
+    if not exists:
+        return jsonify({"error": "Ta grupa już nie istnieje."}), 404
+    if not member:
+        return jsonify({"error": "Nie zostałeś dodany do tej grupy."}), 403
+    return jsonify({"ok": True})
 
 @app.post("/api/presence")
 def update_presence():
