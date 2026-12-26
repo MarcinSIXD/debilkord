@@ -1,6 +1,6 @@
 DEBILKORD
 
--v0.6
+-v1
 
 -idk
 
