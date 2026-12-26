@@ -12,10 +12,10 @@ last_id = 0
 nick = ""
 running = True
 
-def request_json(path, data=None, timeout=15):
+def request_json(path, data=None, timeout=15, method=None):
     url = SERVER_URL.rstrip("/") + path
     body = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
@@ -189,6 +189,7 @@ def show_chat():
             selectable.tag_add("sel", "1.0", "end-1c"), "break")[1])
 
     def refresh_users(users):
+        users = [user for user in users if user.get("nick") != "admin"]
         if active_group is not None:
             allowed = set(active_group.get("members", []))
             users = [user for user in users if user.get("nick") in allowed]
@@ -223,36 +224,80 @@ def show_chat():
                  font=("Arial", 15, "bold"), pady=12).pack(fill="x")
         list_wrap = tk.Frame(groups_window, bg="#36393f", padx=8, pady=8)
         list_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
-        groups_list = tk.Listbox(list_wrap, bg="#36393f", fg="white",
-                                 selectbackground="#5865f2", selectforeground="white",
-                                 highlightthickness=0, borderwidth=0, font=("Arial", 12))
-        groups_list.pack(fill="both", expand=True)
+        list_canvas = tk.Canvas(list_wrap, bg="#36393f", highlightthickness=0)
+        list_scrollbar = tk.Scrollbar(list_wrap, orient="vertical", command=list_canvas.yview)
+        groups_content = tk.Frame(list_canvas, bg="#36393f")
+        content_window = list_canvas.create_window((0, 0), window=groups_content, anchor="nw")
+        groups_content.bind("<Configure>", lambda _event: list_canvas.configure(scrollregion=list_canvas.bbox("all")))
+        list_canvas.bind("<Configure>", lambda event: list_canvas.itemconfigure(content_window, width=event.width))
+        list_canvas.configure(yscrollcommand=list_scrollbar.set)
+        list_scrollbar.pack(side="right", fill="y")
+        list_canvas.pack(side="left", fill="both", expand=True)
         group_rows = []
+        selected_group_id = None
+        group_buttons = {}
 
         def refresh_groups(select_id=None):
-            nonlocal group_rows
+            nonlocal group_rows, selected_group_id
             try:
                 result = request_json("/api/groups")
             except Exception as e:
                 messagebox.showerror("Błąd", str(e), parent=groups_window)
                 return
             group_rows = result.get("groups", [])
-            groups_list.delete(0, tk.END)
+            for widget in groups_content.winfo_children():
+                widget.destroy()
+            group_buttons.clear()
+            if select_id is not None:
+                selected_group_id = select_id
+            elif selected_group_id not in {group.get("id") for group in group_rows}:
+                selected_group_id = None
             for group in group_rows:
-                groups_list.insert(tk.END, group.get("name", ""))
-                if group.get("id") == select_id:
-                    idx = groups_list.size() - 1
-                    groups_list.selection_set(idx)
-                    groups_list.activate(idx)
+                row = tk.Frame(groups_content, bg="#36393f")
+                row.pack(fill="x", pady=2)
+                group_id = group.get("id")
+                name_button = tk.Button(row, text=group.get("name", ""), anchor="w",
+                                        bg="#5865f2" if group_id == selected_group_id else "#36393f",
+                                        fg="white", activebackground="#5865f2", activeforeground="white",
+                                        relief="flat", font=("Arial", 11), padx=8, pady=5,
+                                        command=lambda value=group_id: select_group(value))
+                name_button.pack(side="left", fill="x", expand=True)
+                group_buttons[group_id] = name_button
+                if nick == "admin":
+                    tk.Button(row, text="usuń", command=lambda value=group_id: delete_selected_group(value),
+                              bg="#36393f", fg="#ff5555", activebackground="#40444b",
+                              activeforeground="#ff7777", relief="flat", font=("Arial", 10, "bold"),
+                              padx=8, pady=5).pack(side="right")
+            if not group_rows:
+                tk.Label(groups_content, text="Nie ma jeszcze żadnych grup.",
+                         bg="#36393f", fg="#b9bbbe", font=("Arial", 10)).pack(anchor="w", padx=8, pady=8)
+
+        def select_group(group_id):
+            nonlocal selected_group_id
+            selected_group_id = group_id
+            for item_id, button in group_buttons.items():
+                button.config(bg="#5865f2" if item_id == selected_group_id else "#36393f")
+
+        def delete_selected_group(group_id):
+            nonlocal active_group
+            try:
+                request_json(f"/api/groups/{group_id}", {"nick": nick}, method="DELETE")
+            except Exception as e:
+                messagebox.showerror("Nie można usunąć grupy", str(e), parent=groups_window)
+                return
+            if active_group is not None and active_group.get("id") == group_id:
+                switch_to_public()
+            refresh_groups()
 
         def join_selected():
             global last_id
             nonlocal active_group
-            selection = groups_list.curselection()
-            if not selection:
+            if selected_group_id is None:
                 messagebox.showinfo("debilkord - grupy", "Najpierw wybierz grupę.", parent=groups_window)
                 return
-            group = group_rows[selection[0]]
+            group = next((item for item in group_rows if item.get("id") == selected_group_id), None)
+            if group is None:
+                return
             try:
                 request_json(f"/api/groups/{group['id']}/join", {"nick": nick})
             except Exception as e:
@@ -334,6 +379,10 @@ def show_chat():
         tk.Button(groups_window, text="Dołącz do grupy", command=join_selected,
                   bg="#40444b", fg="white", activebackground="#55595f",
                   relief="flat", pady=8).pack(fill="x", padx=12, pady=5)
+        tk.Button(groups_window, text="Wyjdź z grupy", command=lambda: (switch_to_public(), groups_window.destroy()),
+                  state="normal" if active_group is not None else "disabled",
+                  bg="#40444b", fg="white", activebackground="#55595f",
+                  relief="flat", pady=8).pack(fill="x", padx=12, pady=5)
         tk.Button(groups_window, text="Anuluj", command=groups_window.destroy,
                   bg="#40444b", fg="white", activebackground="#55595f",
                   relief="flat", pady=8).pack(fill="x", padx=12, pady=(5, 12))
@@ -344,6 +393,18 @@ def show_chat():
         follow_bottom = True
         canvas.yview_moveto(1)
         root.after_idle(update_scroll)
+
+    def switch_to_public():
+        global last_id
+        nonlocal active_group
+        active_group = None
+        last_id = 0
+        root.title("debilkord - gadanie")
+        chat_title.config(text="debilkord - gadanie")
+        for widget in messages_frame.winfo_children():
+            widget.destroy()
+        timestamps.clear()
+        follow_to_bottom()
 
     def send(event=None):
         text = entry.get().strip()
@@ -405,6 +466,10 @@ def show_chat():
                 current_id = active_group.get("id") if active_group is not None else None
                 if channel_id == current_id:
                     refresh_users(users)
+            elif kind == "group_deleted":
+                current_id = active_group.get("id") if active_group is not None else None
+                if current_id == value:
+                    switch_to_public()
             elif kind == "status":
                 status.config(text=value[0], fg=value[1])
         if added:
@@ -418,6 +483,11 @@ def show_chat():
             try:
                 request_json("/api/presence", {"nick": nick})
                 current_group = active_group
+                if current_group is not None:
+                    available = request_json("/api/groups").get("groups", [])
+                    if not any(group.get("id") == current_group.get("id") for group in available):
+                        events.put(("group_deleted", current_group.get("id")))
+                        current_group = None
                 channel_id = current_group.get("id") if current_group is not None else None
                 path = f"/api/messages?after={last_id}&nick={quote(nick, safe='')}"
                 if channel_id is not None:
