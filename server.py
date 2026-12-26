@@ -15,8 +15,7 @@ database.execute("CREATE TABLE IF NOT EXISTS group_members (group_id INTEGER NOT
 database.commit()
 next_id = 1
 lock = Lock()
-kicked_nicks = set()
-crash_notices = set()
+admin_notices = {}
 ONLINE_SECONDS = 45
 REMOVE_AFTER_SECONDS = 3 * 24 * 60 * 60
 
@@ -34,11 +33,8 @@ def check_session():
     nick = request.args.get("nick", "").strip()
     with lock:
         exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (nick,)).fetchone() is not None
-        kicked = nick in kicked_nicks
-        crash_notice = nick in crash_notices
-        kicked_nicks.discard(nick)
-        crash_notices.discard(nick)
-    return jsonify({"exists": exists, "kicked": kicked, "crash_notice": crash_notice})
+        admin_message = admin_notices.pop(nick, None)
+    return jsonify({"exists": exists, "admin_message": admin_message})
 
 @app.post("/api/accounts")
 def create_account():
@@ -113,6 +109,9 @@ def post_message():
     if not nick or not text:
         return jsonify({"error": "Nick i wiadomość są wymagane."}), 400
     with lock:
+        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (nick,)).fetchone()
+        if not exists:
+            return jsonify({"error": "Takiego konta już nie ma."}), 403
         if group_id is not None:
             member = database.execute(
                 "SELECT 1 FROM group_members WHERE group_id = ? AND nick = ?", (group_id, nick)
@@ -249,39 +248,47 @@ def delete_account(target_nick):
         database.execute("DELETE FROM accounts WHERE nick = ?", (target_nick,))
         database.execute("DELETE FROM group_members WHERE nick = ?", (target_nick,))
         database.execute("DELETE FROM presence WHERE nick = ?", (target_nick,))
-        kicked_nicks.discard(target_nick)
-        crash_notices.discard(target_nick)
+        admin_notices.pop(target_nick, None)
         database.commit()
     return jsonify({"ok": True})
 
-@app.post("/api/admin/kick")
-def kick_user():
+@app.post("/api/admin/message")
+def send_admin_message():
     data = request.get_json(silent=True) or {}
     if not is_admin(data):
-        return jsonify({"error": "Tylko admin może odłączać użytkowników."}), 403
-    target_nick = str(data.get("target", "")).strip()[:24]
-    if not target_nick or target_nick == "admin":
-        return jsonify({"error": "Nie można odłączyć tego konta."}), 400
+        return jsonify({"error": "Tylko admin może wysyłać wiadomości."}), 403
+    title = str(data.get("title", "")).strip()[:60]
+    content = str(data.get("message", "")).strip()[:4000]
+    targets = data.get("users", [])
+    if not title or not content:
+        return jsonify({"error": "Nazwa okna i wiadomość są wymagane."}), 400
+    if not isinstance(targets, list):
+        return jsonify({"error": "Nieprawidłowa lista odbiorców."}), 400
+    targets = {str(target).strip()[:24] for target in targets if str(target).strip() and str(target).strip() != "admin"}
     with lock:
-        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (target_nick,)).fetchone()
-        if not exists:
-            return jsonify({"error": "Takiego konta już nie ma."}), 404
-        kicked_nicks.add(target_nick)
-    return jsonify({"ok": True})
+        existing = {row[0] for row in database.execute(
+            "SELECT nick FROM accounts WHERE nick IN ({})".format(",".join("?" for _ in targets)),
+            tuple(targets)
+        ).fetchall()} if targets else set()
+        for target in existing:
+            admin_notices[target] = {"title": title, "message": content}
+    return jsonify({"ok": True, "sent": len(existing)})
 
-@app.post("/api/admin/crash-notice")
-def send_crash_notice():
+@app.post("/api/admin/reset")
+def reset_server():
+    global next_id
     data = request.get_json(silent=True) or {}
     if not is_admin(data):
-        return jsonify({"error": "Tylko admin może wysłać to okno."}), 403
-    target_nick = str(data.get("target", "")).strip()[:24]
-    if not target_nick or target_nick == "admin":
-        return jsonify({"error": "Nie można wysłać okna do tego konta."}), 400
+        return jsonify({"error": "Tylko admin może zresetować serwer."}), 403
     with lock:
-        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (target_nick,)).fetchone()
-        if not exists:
-            return jsonify({"error": "Takiego konta już nie ma."}), 404
-        crash_notices.add(target_nick)
+        database.execute("DELETE FROM group_members")
+        database.execute("DELETE FROM chat_groups")
+        database.execute("DELETE FROM presence")
+        database.execute("DELETE FROM accounts")
+        database.commit()
+        messages.clear()
+        admin_notices.clear()
+        next_id = 1
     return jsonify({"ok": True})
 
 if __name__ == "__main__":
