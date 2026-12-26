@@ -413,8 +413,9 @@ def show_chat():
         body.pack(fill="both", expand=True)
         tk.Label(body, text="UŻYTKOWNICY", bg="#36393f", fg="#b9bbbe",
                  font=("Arial", 10, "bold")).pack(anchor="w", pady=(0, 8))
-        list_wrap = tk.Frame(body, bg="#2f3136", padx=8, pady=8)
-        list_wrap.pack(fill="both", expand=True)
+        list_wrap = tk.Frame(body, bg="#2f3136", padx=8, pady=8, height=360)
+        list_wrap.pack(fill="x", expand=False)
+        list_wrap.pack_propagate(False)
         list_canvas = tk.Canvas(list_wrap, bg="#2f3136", highlightthickness=0)
         list_scrollbar = tk.Scrollbar(list_wrap, orient="vertical", command=list_canvas.yview)
         rows_frame = tk.Frame(list_canvas, bg="#2f3136")
@@ -446,10 +447,6 @@ def show_chat():
                           bg="#2f3136", fg="#ff5555", activebackground="#40444b",
                           activeforeground="#ff7777", relief="flat", font=("Arial", 10, "bold"),
                           padx=10, pady=5).pack(side="right")
-                tk.Button(row, text="CRASH", command=lambda target=username: send_crash_notice(target),
-                          bg="#2f3136", fg="#ff5555", activebackground="#40444b",
-                          activeforeground="#ff7777", relief="flat", font=("Arial", 10, "bold"),
-                          padx=10, pady=5).pack(side="right")
 
         def remove_user(username):
             try:
@@ -459,15 +456,93 @@ def show_chat():
                 return
             refresh_admin_users()
 
-        def send_crash_notice(username):
-            try:
-                request_json("/api/admin/crash-notice", {"nick": nick, "target": username})
-            except Exception as e:
-                messagebox.showerror("Nie można wysłać okna", str(e), parent=admin_window)
-                return
-            messagebox.showinfo("admin", f"Wysłano okno do użytkownika {username}.", parent=admin_window)
-
         refresh_admin_users()
+
+        actions = tk.Frame(body, bg="#36393f")
+        actions.pack(fill="x", pady=(12, 0))
+
+        def reset_server():
+            confirmed = messagebox.askyesno(
+                "WYCZYŚĆ I ZRESETUJ SERWER",
+                "To usunie wszystkie konta (także admina), wiadomości, grupy i obecność. Kontynuować?",
+                parent=admin_window
+            )
+            if not confirmed:
+                return
+            try:
+                request_json("/api/admin/reset", {"nick": nick})
+            except Exception as e:
+                messagebox.showerror("Nie można zresetować serwera", str(e), parent=admin_window)
+
+        def open_message_window():
+            message_window = tk.Toplevel(admin_window)
+            message_window.title("wiadomość")
+            message_window.geometry("470x570")
+            message_window.minsize(410, 470)
+            message_window.configure(bg="#202225")
+            message_window.transient(admin_window)
+            message_window.grab_set()
+            inner = tk.Frame(message_window, bg="#202225", padx=16, pady=12)
+            inner.pack(fill="both", expand=True)
+            tk.Label(inner, text="nazwa okna wiadomości", bg="#202225", fg="white",
+                     font=("Arial", 11, "bold")).pack(anchor="w", pady=(0, 5))
+            title_entry = tk.Entry(inner, font=("Arial", 12))
+            title_entry.pack(fill="x", ipady=5, pady=(0, 12))
+            tk.Label(inner, text="wiadomość", bg="#202225", fg="white",
+                     font=("Arial", 11, "bold")).pack(anchor="w", pady=(0, 5))
+            body_text = tk.Text(inner, height=6, wrap="word", bg="#36393f", fg="white",
+                                borderwidth=0, highlightthickness=0, font=("Arial", 11), padx=8, pady=8)
+            body_text.pack(fill="x", pady=(0, 12))
+            tk.Label(inner, text="Odbiorcy", bg="#202225", fg="#b9bbbe",
+                     font=("Arial", 10, "bold")).pack(anchor="w", pady=(0, 5))
+            recipients = tk.Listbox(inner, selectmode="multiple", bg="#36393f", fg="white",
+                                    selectbackground="#5865f2", selectforeground="white",
+                                    highlightthickness=0, borderwidth=0, font=("Arial", 11),
+                                    exportselection=False)
+            recipients.pack(fill="both", expand=True, pady=(0, 12))
+            try:
+                users = request_json("/api/admin/users?nick=admin").get("users", [])
+            except Exception as e:
+                users = []
+                messagebox.showerror("Błąd", str(e), parent=message_window)
+            for username in users:
+                recipients.insert(tk.END, username)
+
+            def send_message():
+                title = title_entry.get().strip()
+                content = body_text.get("1.0", "end-1c").strip()
+                selected = [recipients.get(index) for index in recipients.curselection()]
+                if not title or not content:
+                    messagebox.showwarning("wiadomość", "Wpisz nazwę okna i treść wiadomości.", parent=message_window)
+                    return
+                if not selected:
+                    messagebox.showwarning("wiadomość", "Zaznacz przynajmniej jednego odbiorcę.", parent=message_window)
+                    return
+                try:
+                    result = request_json("/api/admin/message", {
+                        "nick": nick, "title": title, "message": content, "users": selected
+                    })
+                except Exception as e:
+                    messagebox.showerror("Nie można wysłać wiadomości", str(e), parent=message_window)
+                    return
+                message_window.destroy()
+                messagebox.showinfo("wiadomość", f"Wysłano do {result.get('sent', 0)} użytkowników.", parent=admin_window)
+
+            buttons = tk.Frame(inner, bg="#202225")
+            buttons.pack(fill="x")
+            tk.Button(buttons, text="Anuluj", command=message_window.destroy,
+                      bg="#40444b", fg="white", activebackground="#55595f",
+                      relief="flat", padx=18, pady=7).pack(side="left", expand=True, fill="x", padx=(0, 5))
+            tk.Button(buttons, text="WYŚLIJ", command=send_message,
+                      bg="#5865f2", fg="white", activebackground="#4752c4",
+                      relief="flat", padx=18, pady=7).pack(side="left", expand=True, fill="x", padx=(5, 0))
+
+        tk.Button(actions, text="WIADOMOŚĆ", command=open_message_window,
+                  bg="#5865f2", fg="white", activebackground="#4752c4",
+                  relief="flat", pady=8).pack(side="left", fill="x", expand=True, padx=(0, 5))
+        tk.Button(actions, text="WYCZYŚĆ I ZRESETUJ SERWER", command=reset_server,
+                  bg="#8f3232", fg="white", activebackground="#a43b3b",
+                  relief="flat", pady=8).pack(side="left", fill="x", expand=True, padx=(5, 0))
 
     def forced_logout(message):
         error_window = tk.Toplevel(root)
@@ -486,25 +561,25 @@ def show_chat():
                   relief="flat", padx=22, pady=7).pack()
         error_window.protocol("WM_DELETE_WINDOW", lambda: return_to_login())
 
-    def show_crash_notice():
-        notice_window = tk.Toplevel(root)
-        notice_window.title("CRASH")
-        notice_window.geometry("360x220")
-        notice_window.resizable(False, False)
-        notice_window.configure(bg="#202225")
-        notice_window.transient(root)
-        notice_window.grab_set()
-        tk.Label(notice_window, text="xd", bg="#202225", fg="white",
-                 font=("Arial", 16, "bold")).pack(pady=(18, 8))
-        text_box = tk.Text(notice_window, height=4, wrap="word", bg="#36393f", fg="white",
-                           borderwidth=0, highlightthickness=0, font=("Arial", 11), padx=8, pady=8)
-        text_box.insert("1.0", "d" * 100)
-        text_box.configure(state="disabled")
-        text_box.pack(fill="both", expand=True, padx=14, pady=(0, 10))
-        tk.Button(notice_window, text="Zamknij", command=notice_window.destroy,
+    def show_admin_message(notice):
+        message_window = tk.Toplevel(root)
+        message_window.title(notice.get("title", "wiadomość"))
+        message_window.geometry("480x300")
+        message_window.minsize(360, 220)
+        message_window.configure(bg="#202225")
+        message_window.transient(root)
+        message_window.grab_set()
+        tk.Label(message_window, text=notice.get("title", "wiadomość"), bg="#202225", fg="white",
+                 font=("Arial", 14, "bold"), wraplength=440).pack(fill="x", padx=16, pady=(18, 10))
+        content = tk.Text(message_window, wrap="word", bg="#36393f", fg="white",
+                          borderwidth=0, highlightthickness=0, font=("Arial", 11), padx=10, pady=10)
+        content.insert("1.0", notice.get("message", ""))
+        content.configure(state="disabled")
+        content.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        tk.Button(message_window, text="OK", command=message_window.destroy,
                   bg="#5865f2", fg="white", activebackground="#4752c4",
-                  relief="flat", padx=18, pady=6).pack(pady=(0, 12))
-        notice_window.protocol("WM_DELETE_WINDOW", notice_window.destroy)
+                  relief="flat", padx=22, pady=7).pack(pady=(0, 12))
+        message_window.protocol("WM_DELETE_WINDOW", message_window.destroy)
 
     def follow_to_bottom():
         nonlocal follow_bottom
@@ -592,10 +667,8 @@ def show_chat():
                     switch_to_public()
             elif kind == "account_deleted":
                 forced_logout("Errno 1 - konto jest usunięte")
-            elif kind == "kicked":
-                forced_logout("Zostałeś odłączony przez administratora.")
-            elif kind == "crash_notice":
-                show_crash_notice()
+            elif kind == "admin_message":
+                show_admin_message(value)
             elif kind == "status":
                 status.config(text=value[0], fg=value[1])
         if added:
@@ -611,11 +684,9 @@ def show_chat():
                 if not session.get("exists"):
                     events.put(("account_deleted", None))
                     break
-                if session.get("kicked"):
-                    events.put(("kicked", None))
-                    break
-                if session.get("crash_notice"):
-                    events.put(("crash_notice", None))
+                admin_message = session.get("admin_message")
+                if admin_message:
+                    events.put(("admin_message", admin_message))
                 request_json("/api/presence", {"nick": nick})
                 current_group = active_group
                 if current_group is not None:
