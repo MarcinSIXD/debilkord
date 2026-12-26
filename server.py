@@ -1,558 +1,189 @@
-import tkinter as tk
-from tkinter import messagebox
-import threading, urllib.request, urllib.error, json, time
-from urllib.parse import quote
-import queue
-from datetime import datetime
+from flask import Flask, request, jsonify
+from threading import Lock
+from time import time
+import os
+import sqlite3
 
-SERVER_URL = "https://debilkord.onrender.com"
-MAX_NICK_LENGTH = 24
-POLL_SECONDS = 1.5
-last_id = 0
-nick = ""
-running = True
+app = Flask(__name__)
+messages = []
+DB_PATH = os.environ.get("PRESENCE_DB", os.path.join(os.path.dirname(__file__), "presence.sqlite3"))
+database = sqlite3.connect(DB_PATH, check_same_thread=False)
+database.execute("CREATE TABLE IF NOT EXISTS presence (nick TEXT PRIMARY KEY, seen REAL NOT NULL, offline INTEGER NOT NULL DEFAULT 0)")
+database.execute("CREATE TABLE IF NOT EXISTS accounts (nick TEXT PRIMARY KEY)")
+database.execute("CREATE TABLE IF NOT EXISTS chat_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)")
+database.execute("CREATE TABLE IF NOT EXISTS group_members (group_id INTEGER NOT NULL, nick TEXT NOT NULL, PRIMARY KEY (group_id, nick))")
+database.commit()
+next_id = 1
+lock = Lock()
 
-def request_json(path, data=None, timeout=15):
-    url = SERVER_URL.rstrip("/") + path
-    body = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
-            return json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as error:
-        raw = error.read().decode("utf-8", errors="replace")
+@app.get("/api/accounts/check")
+def check_account():
+    nick = request.args.get("nick", "").strip()
+    if not nick or len(nick) > 24:
+        return jsonify({"error": "Nick musi mieć od 1 do 24 znaków."}), 400
+    with lock:
+        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (nick,)).fetchone() is not None
+    return jsonify({"exists": exists})
+
+@app.post("/api/accounts")
+def create_account():
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()
+    if not nick or len(nick) > 24:
+        return jsonify({"error": "Nick musi mieć od 1 do 24 znaków."}), 400
+    with lock:
         try:
-            detail = json.loads(raw).get("error")
-        except (json.JSONDecodeError, AttributeError):
-            detail = None
-        raise RuntimeError(detail or f"Błąd serwera HTTP {error.code}.") from error
+            database.execute("INSERT INTO accounts (nick) VALUES (?)", (nick,))
+            database.commit()
+        except sqlite3.IntegrityError:
+            database.rollback()
+            return jsonify({"error": "Takie konto już istnieje."}), 409
+    return jsonify({"ok": True})
+ONLINE_SECONDS = 45
+REMOVE_AFTER_SECONDS = 3 * 24 * 60 * 60
 
-def show_chat():
-    global nick, last_id
-    active_group = None
-    nick = nick_entry.get().strip()
+def users_snapshot(now):
+    # Caller holds lock.
+    database.execute("DELETE FROM presence WHERE seen < ?", (now - REMOVE_AFTER_SECONDS,))
+    rows = database.execute("SELECT nick, seen, offline FROM presence").fetchall()
+    database.commit()
+    result = [{"nick": name, "online": not offline and now - seen <= ONLINE_SECONDS}
+              for name, seen, offline in rows]
+    result.sort(key=lambda u: (not u["online"], u["nick"].lower()))
+    return result
+
+@app.get("/")
+def home():
+    return "Debilkord server is running."
+
+@app.get("/api/health")
+def health():
+    return jsonify({"ok": True})
+
+@app.get("/api/messages")
+def get_messages():
+    try:
+        after = int(request.args.get("after", "0"))
+    except ValueError:
+        after = 0
+    raw_group_id = request.args.get("group_id")
+    try:
+        group_id = int(raw_group_id) if raw_group_id else None
+    except ValueError:
+        return jsonify({"error": "Nieprawidłowa grupa."}), 400
+    with lock:
+        if group_id is not None:
+            member = database.execute("SELECT 1 FROM group_members WHERE group_id = ? AND nick = ?", (group_id, request.args.get("nick", ""))).fetchone()
+            if not member:
+                return jsonify({"error": "Nie należysz do tej grupy."}), 403
+        result = [m for m in messages if m["id"] > after and m.get("group_id") == group_id]
+    return jsonify({"messages": result})
+
+@app.post("/api/messages")
+def post_message():
+    global next_id
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()[:24]
+    text = str(data.get("text", "")).strip()[:1000]
+    raw_group_id = data.get("group_id")
+    try:
+        group_id = int(raw_group_id) if raw_group_id is not None else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "Nieprawidłowa grupa."}), 400
+    if not nick or not text:
+        return jsonify({"error": "Nick i wiadomość są wymagane."}), 400
+    with lock:
+        if group_id is not None:
+            member = database.execute("SELECT 1 FROM group_members WHERE group_id = ? AND nick = ?", (group_id, nick)).fetchone()
+            if not member:
+                return jsonify({"error": "Nie należysz do tej grupy."}), 403
+        message = {"id": next_id, "nick": nick, "text": text, "created": int(time()), "group_id": group_id}
+        next_id += 1
+        messages.append(message)
+        if len(messages) > 300:
+            del messages[:-300]
+    return jsonify({"ok": True, "id": message["id"]})
+
+@app.get("/api/groups")
+def get_groups():
+    with lock:
+        rows = database.execute("SELECT id, name FROM chat_groups ORDER BY name COLLATE NOCASE").fetchall()
+        result = []
+        for group_id, name in rows:
+            members = [row[0] for row in database.execute(
+                "SELECT nick FROM group_members WHERE group_id = ? ORDER BY nick COLLATE NOCASE", (group_id,)
+            ).fetchall()]
+            result.append({"id": group_id, "name": name, "members": members})
+    return jsonify({"groups": result})
+
+@app.post("/api/groups")
+def create_group():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name", "")).strip()
+    creator = str(data.get("nick", "")).strip()[:24]
+    if not name or len(name) > 14:
+        return jsonify({"error": "Nazwa grupy musi mieć od 1 do 14 znaków."}), 400
+    if not creator:
+        return jsonify({"error": "Nick jest wymagany."}), 400
+    requested = data.get("members", [])
+    if not isinstance(requested, list):
+        return jsonify({"error": "Nieprawidłowa lista osób."}), 400
+    members = {str(person).strip()[:24] for person in requested if str(person).strip()}
+    members.add(creator)
+    with lock:
+        try:
+            database.execute("INSERT INTO chat_groups (name) VALUES (?)", (name,))
+            group_id = database.execute("SELECT last_insert_rowid()").fetchone()[0]
+            for person in members:
+                database.execute("INSERT OR IGNORE INTO group_members (group_id, nick) VALUES (?, ?)", (group_id, person))
+            database.commit()
+        except sqlite3.IntegrityError:
+            database.rollback()
+            return jsonify({"error": "Grupa o tej nazwie już istnieje."}), 409
+    return jsonify({"ok": True, "id": group_id, "name": name, "members": sorted(members, key=str.lower)})
+
+@app.post("/api/groups/<int:group_id>/join")
+def join_group(group_id):
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()[:24]
+    with lock:
+        exists = database.execute("SELECT 1 FROM chat_groups WHERE id = ?", (group_id,)).fetchone()
+        member = database.execute("SELECT 1 FROM group_members WHERE group_id = ? AND nick = ?", (group_id, nick)).fetchone()
+    if not exists:
+        return jsonify({"error": "Ta grupa już nie istnieje."}), 404
+    if not member:
+        return jsonify({"error": "Nie zostałeś dodany do tej grupy."}), 403
+    return jsonify({"ok": True})
+
+@app.post("/api/presence")
+def update_presence():
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()[:24]
     if not nick:
-        messagebox.showwarning("debilkord", "Wpisz nick.")
-        return
-    try:
-        request_json("/api/health")
-    except Exception as e:
-        messagebox.showerror("Nie można połączyć", f"Nie udało się połączyć z serwerem.\n\n{e}")
-        return
+        return jsonify({"error": "Nick jest wymagany."}), 400
+    now = time()
+    with lock:
+        database.execute("INSERT OR REPLACE INTO presence (nick, seen, offline) VALUES (?, ?, 0)", (nick, now))
+        database.commit()
+    return jsonify({"ok": True})
 
-    root.title("debilkord - gadanie")
-    root.geometry("1200x700")
-    root.minsize(760, 450)
-    for widget in root.winfo_children():
-        widget.destroy()
+@app.post("/api/offline")
+def mark_offline():
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()[:24]
+    if not nick:
+        return jsonify({"error": "Nick jest wymagany."}), 400
+    with lock:
+        database.execute("UPDATE presence SET offline = 1 WHERE nick = ?", (nick,))
+        database.commit()
+    return jsonify({"ok": True})
 
-    top = tk.Frame(root, bg="#202225")
-    top.pack(fill="x")
-    chat_title = tk.Label(top, text="debilkord - gadanie", fg="white", bg="#202225",
-                          font=("Arial", 16, "bold"), pady=10)
-    chat_title.pack(side="left", padx=12)
-    status = tk.Label(top, text="Połączono", fg="#8ee28e", bg="#202225")
-    status.pack(side="right", padx=12)
+@app.get("/api/users")
+def get_users():
+    now = time()
+    with lock:
+        result = users_snapshot(now)
+    return jsonify({"users": result})
 
-    main = tk.Frame(root, bg="#36393f")
-    main.pack(fill="both", expand=True)
-
-    users_panel = tk.Frame(main, bg="#2f3136", width=205)
-    users_panel.pack(side="left", fill="y")
-    users_panel.pack_propagate(False)
-    tk.Label(users_panel, text="UŻYTKOWNICY", bg="#2f3136", fg="#b9bbbe",
-             font=("Arial", 10, "bold")).pack(anchor="w", padx=13, pady=(15, 8))
-    users_list = tk.Frame(users_panel, bg="#2f3136")
-    users_list.pack(fill="both", expand=True, padx=8, pady=(0, 10))
-    groups_button = tk.Button(users_panel, text="grupy", command=lambda: open_groups_window(),
-                              bg="#40444b", fg="white", activebackground="#5865f2",
-                              activeforeground="white", relief="flat", pady=8)
-    groups_button.pack(side="bottom", fill="x", padx=8, pady=8)
-    tk.Frame(main, bg="#202225", width=2).pack(side="left", fill="y")
-
-    chat_area = tk.Frame(main, bg="#36393f")
-    chat_area.pack(side="left", fill="both", expand=True)
-    messages_wrap = tk.Frame(chat_area, bg="#36393f")
-    messages_wrap.pack(fill="both", expand=True)
-    canvas = tk.Canvas(messages_wrap, bg="#36393f", highlightthickness=0)
-    scrollbar = tk.Scrollbar(messages_wrap, orient="vertical", command=canvas.yview)
-    messages_frame = tk.Frame(canvas, bg="#36393f")
-    window_id = canvas.create_window((0, 0), window=messages_frame, anchor="nw")
-    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
-    messages_frame.bind("<Configure>", lambda e: root.after_idle(update_scroll))
-    canvas.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side="right", fill="y")
-    canvas.pack(side="left", fill="both", expand=True)
-
-    wheel_remainder = 0.0
-
-    def mouse_wheel(event):
-        nonlocal wheel_remainder, follow_bottom
-        delta = getattr(event, "delta", 0)
-        if delta:
-            # Windows often sends 120 per wheel notch; trackpads may send
-            # smaller fractional steps, so keep the remainder between events.
-            wheel_remainder += -delta / 120 * 3
-            units = int(wheel_remainder)
-            wheel_remainder -= units
-        elif getattr(event, "num", None) == 4:
-            units = -3
-        elif getattr(event, "num", None) == 5:
-            units = 3
-        else:
-            return
-        if units:
-            canvas.yview_scroll(units, "units")
-            follow_bottom = canvas.yview()[1] >= 0.98
-        return "break"
-
-    # Bind globally while the chat is open so the wheel also works when the
-    # pointer is over a message, the input, or another child widget.
-    root.bind_all("<MouseWheel>", mouse_wheel)
-    root.bind_all("<Button-4>", mouse_wheel)
-    root.bind_all("<Button-5>", mouse_wheel)
-
-    bottom = tk.Frame(chat_area, bg="#202225", padx=10, pady=10)
-    bottom.pack(fill="x")
-    entry = tk.Entry(bottom, font=("Arial", 13))
-    entry.pack(side="left", fill="x", expand=True, ipady=8)
-
-    timestamps = []
-    stamp_day = datetime.now().date()
-
-    def update_timestamps():
-        nonlocal stamp_day
-        stamp_day = datetime.now().date()
-        for label, sent in timestamps:
-            short = sent.strftime("%H.%M") if sent.date() == stamp_day else sent.strftime("%d.%m.%Yr")
-            label.config(text=short)
-
-    def add_message(message):
-        row = tk.Frame(messages_frame, bg="#36393f")
-        row.pack(fill="x", padx=12, pady=5)
-        mine = message.get("nick") == nick
-        label_text = f"(ty) :  {message.get('text', '')}" if mine else f"{message.get('nick', 'ktoś')} :  {message.get('text', '')}"
-        bubble_color = "#5865f2" if mine else "#40444b"
-        # Measure the original label to retain its bubble dimensions.
-        measure = tk.Label(row, text=label_text, bg=bubble_color,
-                           fg="white", font=("Arial", 12), padx=12, pady=8,
-                           wraplength=560, justify="left")
-        width, height = measure.winfo_reqwidth(), measure.winfo_reqheight()
-        measure.destroy()
-        bubble = tk.Frame(row, bg=bubble_color, width=width, height=height)
-        bubble.pack(side="right" if mine else "left")
-
-        # Czas serwera jest znacznikiem Unix. Wyświetlamy go w lokalnej strefie.
-        try:
-            sent = datetime.fromtimestamp(float(message["created"]))
-        except (KeyError, TypeError, ValueError, OverflowError, OSError):
-            sent = None
-        if sent is not None:
-            today = sent.date() == datetime.now().date()
-            clock = sent.strftime("%H.%M")
-            date = sent.strftime("%d.%m.%Y")
-            short = clock if today else date + "r"
-            stamp = tk.Label(row, text=short, bg="#36393f", fg="#92969c",
-                             font=("Arial", 9), cursor="arrow")
-            stamp.pack(side="right" if mine else "left", anchor="s", padx=5)
-            timestamps.append((stamp, sent))
-
-            def show_stamp(_event):
-                if sent.date() != datetime.now().date():
-                    stamp.config(text=f"{date} [godz. {clock}]")
-
-            def hide_stamp(_event):
-                stamp.config(text=clock if sent.date() == datetime.now().date() else date + "r")
-
-            stamp.bind("<Enter>", show_stamp)
-            stamp.bind("<Leave>", hide_stamp)
-        selectable = tk.Text(bubble, bg=bubble_color, fg="white",
-                             font=("Arial", 12), wrap="word", borderwidth=0,
-                             highlightthickness=0, padx=12, pady=8,
-                             cursor="xterm", exportselection=False)
-        selectable.insert("1.0", label_text)
-        selectable.configure(state="disabled")
-        selectable.place(x=0, y=0, relwidth=1, relheight=1)
-
-        def copy_text(_event=None):
-            try:
-                selected = selectable.get("sel.first", "sel.last")
-            except tk.TclError:
-                return "break"
-            root.clipboard_clear()
-            root.clipboard_append(selected)
-            return "break"
-
-        selectable.bind("<Control-c>", copy_text)
-        selectable.bind("<Control-a>", lambda event: (
-            selectable.tag_add("sel", "1.0", "end-1c"), "break")[1])
-
-    def refresh_users(users):
-        if active_group is not None:
-            allowed = set(active_group.get("members", []))
-            users = [user for user in users if user.get("nick") in allowed]
-        for widget in users_list.winfo_children():
-            widget.destroy()
-        users.sort(key=lambda u: (not u.get("online", False), u.get("nick", "").lower()))
-        if not users:
-            tk.Label(users_list, text="Nikogo jeszcze nie ma", bg="#2f3136",
-                     fg="#888888", font=("Arial", 10)).pack(anchor="w", pady=4)
-            return
-        for user in users:
-            online = user.get("online", False)
-            line = tk.Frame(users_list, bg="#2f3136")
-            line.pack(fill="x", pady=3)
-            tk.Label(line, text="●", fg="#43b581" if online else "#747f8d",
-                     bg="#2f3136", font=("Arial", 11)).pack(side="left", padx=(4, 8))
-            name = user.get("nick", "nieznany")
-            if name == nick:
-                name += " (ty)"
-            tk.Label(line, text=name, fg="#dcddde" if online else "#92969c",
-                     bg="#2f3136", font=("Arial", 10)).pack(side="left")
-
-    def open_groups_window():
-        groups_window = tk.Toplevel(root)
-        groups_window.title("debilkord - grupy")
-        groups_window.geometry("420x420")
-        groups_window.minsize(360, 330)
-        groups_window.configure(bg="#202225")
-        groups_window.transient(root)
-        groups_window.grab_set()
-        tk.Label(groups_window, text="GRUPY", bg="#202225", fg="white",
-                 font=("Arial", 15, "bold"), pady=12).pack(fill="x")
-        list_wrap = tk.Frame(groups_window, bg="#36393f", padx=8, pady=8)
-        list_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
-        groups_list = tk.Listbox(list_wrap, bg="#36393f", fg="white",
-                                 selectbackground="#5865f2", selectforeground="white",
-                                 highlightthickness=0, borderwidth=0, font=("Arial", 12))
-        groups_list.pack(fill="both", expand=True)
-        group_rows = []
-
-        def refresh_groups(select_id=None):
-            nonlocal group_rows
-            try:
-                result = request_json("/api/groups")
-            except Exception as e:
-                messagebox.showerror("Błąd", str(e), parent=groups_window)
-                return
-            group_rows = result.get("groups", [])
-            groups_list.delete(0, tk.END)
-            for group in group_rows:
-                groups_list.insert(tk.END, group.get("name", ""))
-                if group.get("id") == select_id:
-                    idx = groups_list.size() - 1
-                    groups_list.selection_set(idx)
-                    groups_list.activate(idx)
-
-        def join_selected():
-            global last_id
-            nonlocal active_group
-            selection = groups_list.curselection()
-            if not selection:
-                messagebox.showinfo("debilkord - grupy", "Najpierw wybierz grupę.", parent=groups_window)
-                return
-            group = group_rows[selection[0]]
-            try:
-                request_json(f"/api/groups/{group['id']}/join", {"nick": nick})
-            except Exception as e:
-                messagebox.showerror("Nie można dołączyć", str(e), parent=groups_window)
-                return
-            active_group = group
-            title = f"debilkord - gadanie - {group['name']}"
-            root.title(title)
-            chat_title.config(text=title)
-            for widget in messages_frame.winfo_children():
-                widget.destroy()
-            timestamps.clear()
-            last_id = 0
-            follow_to_bottom()
-            groups_window.destroy()
-
-        def create_group_window():
-            create_window = tk.Toplevel(groups_window)
-            create_window.title("debilkord - tworzenie grupy")
-            create_window.geometry("440x560")
-            create_window.minsize(380, 440)
-            create_window.configure(bg="#202225")
-            create_window.transient(groups_window)
-            create_window.grab_set()
-            inner = tk.Frame(create_window, bg="#202225", padx=16, pady=12)
-            inner.pack(fill="both", expand=True)
-            tk.Label(inner, text="Nazwa grupy", bg="#202225", fg="white",
-                     font=("Arial", 12, "bold")).pack(anchor="w", pady=(0, 5))
-            group_name = tk.Entry(inner, font=("Arial", 12))
-            group_name.configure(validate="key", validatecommand=(root.register(lambda value: len(value) <= 14), "%P"))
-            group_name.pack(fill="x", ipady=5, pady=(0, 12))
-            tk.Label(inner, text="Dodaj osoby", bg="#202225", fg="white",
-                     font=("Arial", 12, "bold")).pack(anchor="w", pady=(0, 5))
-            people_list = tk.Listbox(inner, selectmode="multiple", bg="#36393f", fg="white",
-                                     selectbackground="#5865f2", selectforeground="white",
-                                     highlightthickness=0, borderwidth=0, font=("Arial", 11), exportselection=False)
-            people_list.pack(fill="both", expand=True, pady=(0, 12))
-            try:
-                people = request_json("/api/users").get("users", [])
-            except Exception as e:
-                people = []
-                messagebox.showerror("Błąd", str(e), parent=create_window)
-            people.sort(key=lambda person: person.get("nick", "").lower())
-            for person in people:
-                people_list.insert(tk.END, person.get("nick", ""))
-                if person.get("nick") == nick:
-                    people_list.selection_set(people_list.size() - 1)
-
-            def create_group():
-                name = group_name.get().strip()
-                if not name:
-                    messagebox.showwarning("debilkord - tworzenie grupy", "Wpisz nazwę grupy.", parent=create_window)
-                    return
-                members = [people_list.get(index) for index in people_list.curselection()]
-                try:
-                    created = request_json("/api/groups", {"name": name, "nick": nick, "members": members})
-                except Exception as e:
-                    messagebox.showerror("Nie można utworzyć grupy", str(e), parent=create_window)
-                    return
-                create_window.destroy()
-                groups_window.grab_set()
-                refresh_groups(created.get("id"))
-
-            def cancel_create():
-                create_window.destroy()
-                groups_window.grab_set()
-
-            actions = tk.Frame(inner, bg="#202225")
-            actions.pack(fill="x")
-            tk.Button(actions, text="Stwórz", command=create_group, bg="#5865f2", fg="white",
-                      activebackground="#4752c4", relief="flat", padx=18, pady=7).pack(side="left", expand=True, fill="x", padx=(0, 5))
-            tk.Button(actions, text="Anuluj", command=cancel_create, bg="#40444b", fg="white",
-                      activebackground="#55595f", relief="flat", padx=18, pady=7).pack(side="left", expand=True, fill="x", padx=(5, 0))
-            create_window.protocol("WM_DELETE_WINDOW", cancel_create)
-
-        tk.Button(groups_window, text="Stwórz grupę", command=create_group_window,
-                  bg="#5865f2", fg="white", activebackground="#4752c4",
-                  relief="flat", pady=8).pack(fill="x", padx=12, pady=(0, 5))
-        tk.Button(groups_window, text="Dołącz do grupy", command=join_selected,
-                  bg="#40444b", fg="white", activebackground="#55595f",
-                  relief="flat", pady=8).pack(fill="x", padx=12, pady=5)
-        tk.Button(groups_window, text="Anuluj", command=groups_window.destroy,
-                  bg="#40444b", fg="white", activebackground="#55595f",
-                  relief="flat", pady=8).pack(fill="x", padx=12, pady=(5, 12))
-        refresh_groups()
-
-    def follow_to_bottom():
-        nonlocal follow_bottom
-        follow_bottom = True
-        canvas.yview_moveto(1)
-        root.after_idle(update_scroll)
-
-    def send(event=None):
-        text = entry.get().strip()
-        if not text:
-            return "break"
-        if len(text) > 1000:
-            messagebox.showwarning("debilkord", "Wiadomość może mieć maksymalnie 1000 znaków.")
-            return "break"
-        try:
-            payload = {"nick": nick, "text": text}
-            if active_group is not None:
-                payload["group_id"] = active_group["id"]
-            request_json("/api/messages", payload)
-            entry.delete(0, tk.END)
-        except Exception as e:
-            status.config(text="Brak połączenia", fg="#ff7777")
-            messagebox.showerror("Błąd wysyłania", str(e))
-        return "break"
-
-    entry.bind("<Return>", send)
-
-    events = queue.Queue()
-    follow_bottom = True
-
-    def update_scroll():
-        bounds = canvas.bbox("all")
-        if bounds:
-            canvas.configure(scrollregion=bounds)
-            if follow_bottom:
-                canvas.yview_moveto(1)
-
-    def scroll_from_bar(*args):
-        nonlocal follow_bottom
-        canvas.yview(*args)
-        follow_bottom = canvas.yview()[1] >= 0.98
-
-    scrollbar.configure(command=scroll_from_bar)
-
-    def drain_events():
-        nonlocal follow_bottom
-        if datetime.now().date() != stamp_day:
-            update_timestamps()
-        follow_bottom = canvas.yview()[1] >= 0.98
-        added = False
-        # Limit each batch so the window remains responsive.
-        for _ in range(50):
-            try:
-                kind, value = events.get_nowait()
-            except queue.Empty:
-                break
-            if kind == "message":
-                channel_id, message = value
-                current_id = active_group.get("id") if active_group is not None else None
-                if channel_id == current_id:
-                    add_message(message)
-                    added = True
-            elif kind == "users":
-                channel_id, users = value
-                current_id = active_group.get("id") if active_group is not None else None
-                if channel_id == current_id:
-                    refresh_users(users)
-            elif kind == "status":
-                status.config(text=value[0], fg=value[1])
-        if added:
-            root.after_idle(update_scroll)
-        if running:
-            root.after(100, drain_events)
-
-    def poll():
-        global last_id
-        while running:
-            try:
-                request_json("/api/presence", {"nick": nick})
-                current_group = active_group
-                channel_id = current_group.get("id") if current_group is not None else None
-                path = f"/api/messages?after={last_id}&nick={quote(nick, safe='')}"
-                if channel_id is not None:
-                    path += f"&group_id={channel_id}"
-                result = request_json(path)
-                if current_group is active_group:
-                    for message in result.get("messages", []):
-                        last_id = max(last_id, int(message["id"]))
-                        events.put(("message", (channel_id, message)))
-                people = request_json("/api/users")
-                if current_group is active_group and current_group is not None:
-                    members = set(current_group.get("members", []))
-                    people["users"] = [person for person in people.get("users", []) if person.get("nick") in members]
-                if current_group is active_group:
-                    events.put(("users", (channel_id, people.get("users", []))))
-                events.put(("status", ("Połączono", "#8ee28e")))
-            except Exception:
-                events.put(("status", ("Łączenie...", "#ffcc66")))
-            time.sleep(POLL_SECONDS)
-
-    root.after(100, drain_events)
-    threading.Thread(target=poll, daemon=True).start()
-    entry.focus_set()
-    return True
-
-def close_app():
-    global running
-    running = False
-    if nick:
-        try:
-            request_json("/api/offline", {"nick": nick}, timeout=2)
-        except Exception:
-            pass
-    root.destroy()
-
-root = tk.Tk()
-root.title("debilkord - login")
-root.geometry("460x300")
-root.resizable(False, False)
-root.configure(bg="#202225")
-tk.Label(root, text="wpisz nik", font=("Arial", 18, "bold"),
-         fg="white", bg="#202225").pack(pady=(28, 16))
-nick_entry = tk.Entry(root, font=("Arial", 14), justify="center")
-nick_entry.configure(validate="key", validatecommand=(root.register(lambda proposed: len(proposed) <= 24), "%P"))
-nick_entry.pack(ipady=5, padx=35, fill="x")
-
-login_results = queue.Queue()
-check_timer = None
-checked_nick = None
-login_open = True
-
-def enter_account(create=False):
-    global login_open
-    name = nick_entry.get().strip()
-    if not name or len(name) > MAX_NICK_LENGTH or name != checked_nick:
-        return
-    try:
-        if create:
-            request_json("/api/accounts", {"nick": name})
-        else:
-            result = request_json("/api/accounts/check?nick=" + quote(name, safe=""))
-            if not result.get("exists"):
-                check_changed()
-                return
-        if show_chat():
-            login_open = False
-        else:
-            check_changed()
-    except Exception as e:
-        messagebox.showerror("Błąd konta", str(e))
-        check_changed()
-
-login_button = tk.Button(root, text="ZALOGUJ", command=enter_account,
-                         bg="#5865f2", fg="white", relief="flat", padx=24, pady=7,
-                         state="disabled")
-login_button.pack(pady=(15, 5))
-create_button = tk.Button(root, text="stwórz konto", command=lambda: enter_account(True),
-                          bg="#43b581", fg="white", relief="flat", padx=20, pady=7,
-                          state="disabled")
-create_button.pack(pady=5)
-login_status = tk.Label(root, text="", bg="#202225", fg="#b9bbbe")
-login_status.pack(pady=4)
-
-def check_changed(*_):
-    global check_timer, checked_nick
-    checked_nick = None
-    login_button.config(state="disabled")
-    create_button.config(state="disabled")
-    if check_timer is not None:
-        root.after_cancel(check_timer)
-        check_timer = None
-    name = nick_entry.get().strip()
-    if not name or len(name) > MAX_NICK_LENGTH:
-        login_status.config(text=f"Wpisz nick (1–{MAX_NICK_LENGTH} znaków).")
-        return
-    login_status.config(text="Sprawdzanie konta...")
-    def start_check():
-        global check_timer
-        check_timer = None
-        def worker():
-            try:
-                exists = request_json("/api/accounts/check?nick=" + quote(name, safe=""))["exists"]
-                login_results.put((name, exists))
-            except Exception:
-                login_results.put((name, None))
-        threading.Thread(target=worker, daemon=True).start()
-    check_timer = root.after(300, start_check)
-
-def receive_login_results():
-    global checked_nick
-    if not login_open:
-        return
-    while True:
-        try:
-            name, exists = login_results.get_nowait()
-        except queue.Empty:
-            break
-        if name != nick_entry.get().strip():
-            continue
-        if exists is None:
-            checked_nick = None
-            login_button.config(state="disabled")
-            create_button.config(state="disabled")
-            login_status.config(text="Brak połączenia. Zmień nick, aby ponowić.")
-        else:
-            checked_nick = name
-            login_button.config(state="normal" if exists else "disabled")
-            create_button.config(state="disabled" if exists else "normal")
-            login_status.config(text="Konto istnieje." if exists else "Możesz utworzyć konto.")
-    root.after(100, receive_login_results)
-
-nick_entry.bind("<KeyRelease>", check_changed)
-nick_entry.bind("<<Paste>>", lambda e: root.after_idle(check_changed))
-nick_entry.bind("<Return>", lambda e: login_button.invoke() if login_button["state"] == "normal" else None)
-check_changed()
-root.after(100, receive_login_results)
-root.protocol("WM_DELETE_WINDOW", close_app)
-root.mainloop()
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))
