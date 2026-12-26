@@ -183,7 +183,22 @@ def get_users():
     now = time()
     with lock:
         result = users_snapshot(now)
-    return jsonify({"users": result})
+    return jsonify({"users": [user for user in result if user["nick"] != "admin"]})
+
+@app.delete("/api/groups/<int:group_id>")
+def delete_group(group_id):
+    data = request.get_json(silent=True) or {}
+    if str(data.get("nick", "")).strip() != "admin":
+        return jsonify({"error": "Tylko admin może usuwać grupy."}), 403
+    with lock:
+        exists = database.execute("SELECT 1 FROM chat_groups WHERE id = ?", (group_id,)).fetchone()
+        if not exists:
+            return jsonify({"error": "Ta grupa już nie istnieje."}), 404
+        database.execute("DELETE FROM group_members WHERE group_id = ?", (group_id,))
+        database.execute("DELETE FROM chat_groups WHERE id = ?", (group_id,))
+        database.commit()
+        messages[:] = [message for message in messages if message.get("group_id") != group_id]
+    return jsonify({"ok": True})
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "10000")))
