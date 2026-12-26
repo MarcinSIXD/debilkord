@@ -6,6 +6,7 @@ import sqlite3
 
 app = Flask(__name__)
 messages = []
+deleted_messages = []
 DB_PATH = os.environ.get("PRESENCE_DB", os.path.join(os.path.dirname(__file__), "presence.sqlite3"))
 database = sqlite3.connect(DB_PATH, check_same_thread=False)
 database.execute("CREATE TABLE IF NOT EXISTS presence (nick TEXT PRIMARY KEY, seen REAL NOT NULL, offline INTEGER NOT NULL DEFAULT 0)")
@@ -93,7 +94,8 @@ def get_messages():
                 return jsonify({"error": "Nie należysz do tej grupy."}), 403
         result = [message for message in messages
                   if message["id"] > after and message.get("group_id") == group_id]
-    return jsonify({"messages": result})
+        deleted_ids = [item["id"] for item in deleted_messages if item.get("group_id") == group_id]
+    return jsonify({"messages": result, "deleted_ids": deleted_ids})
 
 @app.post("/api/messages")
 def post_message():
@@ -125,6 +127,24 @@ def post_message():
         if len(messages) > 300:
             del messages[:-300]
     return jsonify({"ok": True, "id": message["id"]})
+
+@app.delete("/api/messages/<int:message_id>")
+def delete_message(message_id):
+    data = request.get_json(silent=True) or {}
+    nick = str(data.get("nick", "")).strip()[:24]
+    if not nick:
+        return jsonify({"error": "Nick jest wymagany."}), 400
+    with lock:
+        message = next((item for item in messages if item["id"] == message_id), None)
+        if message is None:
+            return jsonify({"error": "Ta wiadomość już nie istnieje."}), 404
+        if message.get("nick") != nick:
+            return jsonify({"error": "Możesz usuwać tylko swoje wiadomości."}), 403
+        messages.remove(message)
+        deleted_messages.append({"id": message_id, "group_id": message.get("group_id")})
+        if len(deleted_messages) > 1000:
+            del deleted_messages[:-1000]
+    return jsonify({"ok": True})
 
 @app.get("/api/groups")
 def get_groups():
@@ -193,6 +213,7 @@ def delete_group(group_id):
         database.execute("DELETE FROM chat_groups WHERE id = ?", (group_id,))
         database.commit()
         messages[:] = [message for message in messages if message.get("group_id") != group_id]
+        deleted_messages[:] = [item for item in deleted_messages if item.get("group_id") != group_id]
     return jsonify({"ok": True})
 
 @app.post("/api/presence")
@@ -287,6 +308,7 @@ def reset_server():
         database.execute("DELETE FROM accounts")
         database.commit()
         messages.clear()
+        deleted_messages.clear()
         admin_notices.clear()
         next_id = 1
     return jsonify({"ok": True})
