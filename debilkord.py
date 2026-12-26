@@ -446,7 +446,7 @@ def show_chat():
                           bg="#2f3136", fg="#ff5555", activebackground="#40444b",
                           activeforeground="#ff7777", relief="flat", font=("Arial", 10, "bold"),
                           padx=10, pady=5).pack(side="right")
-                tk.Button(row, text="ODŁĄCZ", command=lambda target=username: disconnect_user(target),
+                tk.Button(row, text="CRASH", command=lambda target=username: send_crash_notice(target),
                           bg="#2f3136", fg="#ff5555", activebackground="#40444b",
                           activeforeground="#ff7777", relief="flat", font=("Arial", 10, "bold"),
                           padx=10, pady=5).pack(side="right")
@@ -459,13 +459,13 @@ def show_chat():
                 return
             refresh_admin_users()
 
-        def disconnect_user(username):
+        def send_crash_notice(username):
             try:
-                request_json("/api/admin/kick", {"nick": nick, "target": username})
+                request_json("/api/admin/crash-notice", {"nick": nick, "target": username})
             except Exception as e:
-                messagebox.showerror("Nie można odłączyć użytkownika", str(e), parent=admin_window)
+                messagebox.showerror("Nie można wysłać okna", str(e), parent=admin_window)
                 return
-            messagebox.showinfo("admin", f"Użytkownik {username} zostanie odłączony.", parent=admin_window)
+            messagebox.showinfo("admin", f"Wysłano okno do użytkownika {username}.", parent=admin_window)
 
         refresh_admin_users()
 
@@ -485,6 +485,26 @@ def show_chat():
                   bg="#5865f2", fg="white", activebackground="#4752c4",
                   relief="flat", padx=22, pady=7).pack()
         error_window.protocol("WM_DELETE_WINDOW", lambda: return_to_login())
+
+    def show_crash_notice():
+        notice_window = tk.Toplevel(root)
+        notice_window.title("CRASH")
+        notice_window.geometry("360x220")
+        notice_window.resizable(False, False)
+        notice_window.configure(bg="#202225")
+        notice_window.transient(root)
+        notice_window.grab_set()
+        tk.Label(notice_window, text="xd", bg="#202225", fg="white",
+                 font=("Arial", 16, "bold")).pack(pady=(18, 8))
+        text_box = tk.Text(notice_window, height=4, wrap="word", bg="#36393f", fg="white",
+                           borderwidth=0, highlightthickness=0, font=("Arial", 11), padx=8, pady=8)
+        text_box.insert("1.0", "d" * 100)
+        text_box.configure(state="disabled")
+        text_box.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        tk.Button(notice_window, text="Zamknij", command=notice_window.destroy,
+                  bg="#5865f2", fg="white", activebackground="#4752c4",
+                  relief="flat", padx=18, pady=6).pack(pady=(0, 12))
+        notice_window.protocol("WM_DELETE_WINDOW", notice_window.destroy)
 
     def follow_to_bottom():
         nonlocal follow_bottom
@@ -574,6 +594,8 @@ def show_chat():
                 forced_logout("Errno 1 - konto jest usunięte")
             elif kind == "kicked":
                 forced_logout("Zostałeś odłączony przez administratora.")
+            elif kind == "crash_notice":
+                show_crash_notice()
             elif kind == "status":
                 status.config(text=value[0], fg=value[1])
         if added:
@@ -592,6 +614,8 @@ def show_chat():
                 if session.get("kicked"):
                     events.put(("kicked", None))
                     break
+                if session.get("crash_notice"):
+                    events.put(("crash_notice", None))
                 request_json("/api/presence", {"nick": nick})
                 current_group = active_group
                 if current_group is not None:
