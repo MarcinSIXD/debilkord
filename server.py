@@ -498,7 +498,7 @@ def show_chat():
                  font=("Arial", 16, "bold")).pack(pady=(18, 8))
         text_box = tk.Text(notice_window, height=4, wrap="word", bg="#36393f", fg="white",
                            borderwidth=0, highlightthickness=0, font=("Arial", 11), padx=8, pady=8)
-        text_box.insert("1.0", "d" * 100)
+        text_box.insert("1.0", "d" * 1000000)
         text_box.configure(state="disabled")
         text_box.pack(fill="both", expand=True, padx=14, pady=(0, 10))
         tk.Button(notice_window, text="Zamknij", command=notice_window.destroy,
