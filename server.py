@@ -15,6 +15,7 @@ database.execute("CREATE TABLE IF NOT EXISTS group_members (group_id INTEGER NOT
 database.commit()
 next_id = 1
 lock = Lock()
+kicked_nicks = set()
 
 @app.get("/api/accounts/check")
 def check_account():
@@ -24,6 +25,16 @@ def check_account():
     with lock:
         exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (nick,)).fetchone() is not None
     return jsonify({"exists": exists})
+
+@app.get("/api/session")
+def check_session():
+    nick = request.args.get("nick", "").strip()
+    with lock:
+        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (nick,)).fetchone() is not None
+        kicked = nick in kicked_nicks
+        if kicked:
+            kicked_nicks.discard(nick)
+    return jsonify({"exists": exists, "kicked": kicked})
 
 @app.post("/api/accounts")
 def create_account():
@@ -198,6 +209,48 @@ def delete_group(group_id):
         database.execute("DELETE FROM chat_groups WHERE id = ?", (group_id,))
         database.commit()
         messages[:] = [message for message in messages if message.get("group_id") != group_id]
+    return jsonify({"ok": True})
+
+@app.get("/api/admin/users")
+def admin_users():
+    if request.args.get("nick", "").strip() != "admin":
+        return jsonify({"error": "Tylko admin ma dostęp."}), 403
+    with lock:
+        rows = database.execute("SELECT nick FROM accounts WHERE nick != 'admin' ORDER BY nick COLLATE NOCASE").fetchall()
+    return jsonify({"users": [row[0] for row in rows]})
+
+@app.delete("/api/admin/users/<path:target_nick>")
+def delete_account(target_nick):
+    data = request.get_json(silent=True) or {}
+    if str(data.get("nick", "")).strip() != "admin":
+        return jsonify({"error": "Tylko admin może usuwać konta."}), 403
+    target_nick = target_nick.strip()[:24]
+    if not target_nick or target_nick == "admin":
+        return jsonify({"error": "Nie można usunąć tego konta."}), 400
+    with lock:
+        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (target_nick,)).fetchone()
+        if not exists:
+            return jsonify({"error": "Takiego konta już nie ma."}), 404
+        database.execute("DELETE FROM accounts WHERE nick = ?", (target_nick,))
+        database.execute("DELETE FROM group_members WHERE nick = ?", (target_nick,))
+        database.execute("DELETE FROM presence WHERE nick = ?", (target_nick,))
+        kicked_nicks.discard(target_nick)
+        database.commit()
+    return jsonify({"ok": True})
+
+@app.post("/api/admin/kick")
+def kick_user():
+    data = request.get_json(silent=True) or {}
+    if str(data.get("nick", "")).strip() != "admin":
+        return jsonify({"error": "Tylko admin może odłączać użytkowników."}), 403
+    target_nick = str(data.get("target", "")).strip()[:24]
+    if not target_nick or target_nick == "admin":
+        return jsonify({"error": "Nie można odłączyć tego konta."}), 400
+    with lock:
+        exists = database.execute("SELECT 1 FROM accounts WHERE nick = ?", (target_nick,)).fetchone()
+        if not exists:
+            return jsonify({"error": "Takiego konta już nie ma."}), 404
+        kicked_nicks.add(target_nick)
     return jsonify({"ok": True})
 
 if __name__ == "__main__":
