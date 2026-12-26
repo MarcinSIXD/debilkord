@@ -11,7 +11,6 @@ POLL_SECONDS = 1.5
 last_id = 0
 nick = ""
 running = True
-chat_session = 0
 
 def request_json(path, data=None, timeout=15, method=None):
     url = SERVER_URL.rstrip("/") + path
@@ -30,7 +29,7 @@ def request_json(path, data=None, timeout=15, method=None):
         raise RuntimeError(detail or f"Błąd serwera HTTP {error.code}.") from error
 
 def show_chat():
-    global nick, last_id, chat_session
+    global nick, last_id
     active_group = None
     nick = nick_entry.get().strip()
     if not nick:
@@ -41,9 +40,6 @@ def show_chat():
     except Exception as e:
         messagebox.showerror("Nie można połączyć", f"Nie udało się połączyć z serwerem.\n\n{e}")
         return
-
-    chat_session += 1
-    this_session = chat_session
 
     root.title("debilkord - gadanie")
     root.geometry("1200x700")
@@ -70,14 +66,9 @@ def show_chat():
     users_list = tk.Frame(users_panel, bg="#2f3136")
     users_list.pack(fill="both", expand=True, padx=8, pady=(0, 10))
     groups_button = tk.Button(users_panel, text="grupy", command=lambda: open_groups_window(),
-                              bg="#5865f2", fg="white", activebackground="#4752c4",
+                              bg="#40444b", fg="white", activebackground="#5865f2",
                               activeforeground="white", relief="flat", pady=8)
     groups_button.pack(side="bottom", fill="x", padx=8, pady=8)
-    if nick == "admin":
-        tk.Button(users_panel, text="admin", command=lambda: open_admin_window(),
-                  bg="#55595f", fg="white", activebackground="#686d73",
-                  activeforeground="white", relief="flat", pady=8).pack(
-                      side="bottom", fill="x", padx=8, pady=(0, 4))
     tk.Frame(main, bg="#202225", width=2).pack(side="left", fill="y")
 
     chat_area = tk.Frame(main, bg="#36393f")
@@ -397,115 +388,6 @@ def show_chat():
                   relief="flat", pady=8).pack(fill="x", padx=12, pady=(5, 12))
         refresh_groups()
 
-    def open_admin_window():
-        admin_window = tk.Toplevel(root)
-        admin_window.title("admin")
-        admin_window.geometry("1200x700")
-        admin_window.minsize(760, 450)
-        admin_window.configure(bg="#36393f")
-        admin_window.transient(root)
-        admin_window.grab_set()
-        header = tk.Frame(admin_window, bg="#202225")
-        header.pack(fill="x")
-        tk.Label(header, text="admin", fg="white", bg="#202225",
-                 font=("Arial", 16, "bold"), pady=10).pack(side="left", padx=12)
-        body = tk.Frame(admin_window, bg="#36393f", padx=18, pady=16)
-        body.pack(fill="both", expand=True)
-        tk.Label(body, text="UŻYTKOWNICY", bg="#36393f", fg="#b9bbbe",
-                 font=("Arial", 10, "bold")).pack(anchor="w", pady=(0, 8))
-        list_wrap = tk.Frame(body, bg="#2f3136", padx=8, pady=8)
-        list_wrap.pack(fill="both", expand=True)
-        list_canvas = tk.Canvas(list_wrap, bg="#2f3136", highlightthickness=0)
-        list_scrollbar = tk.Scrollbar(list_wrap, orient="vertical", command=list_canvas.yview)
-        rows_frame = tk.Frame(list_canvas, bg="#2f3136")
-        window_id = list_canvas.create_window((0, 0), window=rows_frame, anchor="nw")
-        rows_frame.bind("<Configure>", lambda _event: list_canvas.configure(scrollregion=list_canvas.bbox("all")))
-        list_canvas.bind("<Configure>", lambda event: list_canvas.itemconfigure(window_id, width=event.width))
-        list_canvas.configure(yscrollcommand=list_scrollbar.set)
-        list_scrollbar.pack(side="right", fill="y")
-        list_canvas.pack(side="left", fill="both", expand=True)
-
-        def refresh_admin_users():
-            try:
-                users = request_json("/api/admin/users?nick=admin").get("users", [])
-            except Exception as e:
-                messagebox.showerror("Błąd", str(e), parent=admin_window)
-                return
-            for widget in rows_frame.winfo_children():
-                widget.destroy()
-            if not users:
-                tk.Label(rows_frame, text="Brak użytkowników.", bg="#2f3136", fg="#b9bbbe",
-                         font=("Arial", 11)).pack(anchor="w", padx=8, pady=8)
-                return
-            for username in users:
-                row = tk.Frame(rows_frame, bg="#2f3136")
-                row.pack(fill="x", pady=2)
-                tk.Label(row, text=username, bg="#2f3136", fg="white",
-                         font=("Arial", 12), anchor="w").pack(side="left", fill="x", expand=True, padx=8, pady=5)
-                tk.Button(row, text="USUŃ", command=lambda target=username: remove_user(target),
-                          bg="#2f3136", fg="#ff5555", activebackground="#40444b",
-                          activeforeground="#ff7777", relief="flat", font=("Arial", 10, "bold"),
-                          padx=10, pady=5).pack(side="right")
-                tk.Button(row, text="CRASH", command=lambda target=username: send_crash_notice(target),
-                          bg="#2f3136", fg="#ff5555", activebackground="#40444b",
-                          activeforeground="#ff7777", relief="flat", font=("Arial", 10, "bold"),
-                          padx=10, pady=5).pack(side="right")
-
-        def remove_user(username):
-            try:
-                request_json(f"/api/admin/users/{quote(username, safe='')}", {"nick": nick}, method="DELETE")
-            except Exception as e:
-                messagebox.showerror("Nie można usunąć użytkownika", str(e), parent=admin_window)
-                return
-            refresh_admin_users()
-
-        def send_crash_notice(username):
-            try:
-                request_json("/api/admin/crash-notice", {"nick": nick, "target": username})
-            except Exception as e:
-                messagebox.showerror("Nie można wysłać okna", str(e), parent=admin_window)
-                return
-            messagebox.showinfo("admin", f"Wysłano okno do użytkownika {username}.", parent=admin_window)
-
-        refresh_admin_users()
-
-    def forced_logout(message):
-        error_window = tk.Toplevel(root)
-        error_window.title("ERROR")
-        error_window.geometry("370x180")
-        error_window.resizable(False, False)
-        error_window.configure(bg="#202225")
-        error_window.transient(root)
-        error_window.grab_set()
-        tk.Label(error_window, text="ERROR", bg="#202225", fg="#ff5555",
-                 font=("Arial", 16, "bold")).pack(pady=(22, 10))
-        tk.Label(error_window, text=message, bg="#202225", fg="white",
-                 font=("Arial", 11), wraplength=330).pack(padx=16, pady=(0, 14))
-        tk.Button(error_window, text="Wyloguj", command=lambda: return_to_login(),
-                  bg="#5865f2", fg="white", activebackground="#4752c4",
-                  relief="flat", padx=22, pady=7).pack()
-        error_window.protocol("WM_DELETE_WINDOW", lambda: return_to_login())
-
-    def show_crash_notice():
-        notice_window = tk.Toplevel(root)
-        notice_window.title("CRASH")
-        notice_window.geometry("360x220")
-        notice_window.resizable(False, False)
-        notice_window.configure(bg="#202225")
-        notice_window.transient(root)
-        notice_window.grab_set()
-        tk.Label(notice_window, text="xd", bg="#202225", fg="white",
-                 font=("Arial", 16, "bold")).pack(pady=(18, 8))
-        text_box = tk.Text(notice_window, height=4, wrap="word", bg="#36393f", fg="white",
-                           borderwidth=0, highlightthickness=0, font=("Arial", 11), padx=8, pady=8)
-        text_box.insert("1.0", "d" * 1000000)
-        text_box.configure(state="disabled")
-        text_box.pack(fill="both", expand=True, padx=14, pady=(0, 10))
-        tk.Button(notice_window, text="Zamknij", command=notice_window.destroy,
-                  bg="#5865f2", fg="white", activebackground="#4752c4",
-                  relief="flat", padx=18, pady=6).pack(pady=(0, 12))
-        notice_window.protocol("WM_DELETE_WINDOW", notice_window.destroy)
-
     def follow_to_bottom():
         nonlocal follow_bottom
         follow_bottom = True
@@ -563,8 +445,6 @@ def show_chat():
 
     def drain_events():
         nonlocal follow_bottom
-        if this_session != chat_session:
-            return
         if datetime.now().date() != stamp_day:
             update_timestamps()
         follow_bottom = canvas.yview()[1] >= 0.98
@@ -590,32 +470,17 @@ def show_chat():
                 current_id = active_group.get("id") if active_group is not None else None
                 if current_id == value:
                     switch_to_public()
-            elif kind == "account_deleted":
-                forced_logout("Errno 1 - konto jest usunięte")
-            elif kind == "kicked":
-                forced_logout("Zostałeś odłączony przez administratora.")
-            elif kind == "crash_notice":
-                show_crash_notice()
             elif kind == "status":
                 status.config(text=value[0], fg=value[1])
         if added:
             root.after_idle(update_scroll)
-        if running and this_session == chat_session:
+        if running:
             root.after(100, drain_events)
 
     def poll():
         global last_id
-        while running and this_session == chat_session:
+        while running:
             try:
-                session = request_json("/api/session?nick=" + quote(nick, safe=""))
-                if not session.get("exists"):
-                    events.put(("account_deleted", None))
-                    break
-                if session.get("kicked"):
-                    events.put(("kicked", None))
-                    break
-                if session.get("crash_notice"):
-                    events.put(("crash_notice", None))
                 request_json("/api/presence", {"nick": nick})
                 current_group = active_group
                 if current_group is not None:
@@ -752,60 +617,6 @@ def receive_login_results():
             login_button.config(state="normal" if exists else "disabled")
             create_button.config(state="disabled" if exists else "normal")
             login_status.config(text="Konto istnieje." if exists else "Możesz utworzyć konto.")
-    root.after(100, receive_login_results)
-
-def return_to_login():
-    global nick, last_id, login_open, nick_entry, login_button, create_button
-    global login_status, checked_nick, check_timer, chat_session
-    if nick:
-        try:
-            request_json("/api/offline", {"nick": nick}, timeout=2)
-        except Exception:
-            pass
-    nick = ""
-    last_id = 0
-    chat_session += 1
-    login_open = True
-    checked_nick = None
-    if check_timer is not None:
-        try:
-            root.after_cancel(check_timer)
-        except tk.TclError:
-            pass
-        check_timer = None
-    while True:
-        try:
-            login_results.get_nowait()
-        except queue.Empty:
-            break
-    root.unbind_all("<MouseWheel>")
-    root.unbind_all("<Button-4>")
-    root.unbind_all("<Button-5>")
-    for widget in root.winfo_children():
-        widget.destroy()
-    root.title("debilkord - login")
-    root.geometry("460x300")
-    root.resizable(False, False)
-    root.configure(bg="#202225")
-    tk.Label(root, text="wpisz nik", font=("Arial", 18, "bold"),
-             fg="white", bg="#202225").pack(pady=(28, 16))
-    nick_entry = tk.Entry(root, font=("Arial", 14), justify="center")
-    nick_entry.configure(validate="key", validatecommand=(root.register(lambda proposed: len(proposed) <= MAX_NICK_LENGTH), "%P"))
-    nick_entry.pack(ipady=5, padx=35, fill="x")
-    login_button = tk.Button(root, text="ZALOGUJ", command=enter_account,
-                             bg="#5865f2", fg="white", relief="flat", padx=24, pady=7,
-                             state="disabled")
-    login_button.pack(pady=(15, 5))
-    create_button = tk.Button(root, text="stwórz konto", command=lambda: enter_account(True),
-                              bg="#43b581", fg="white", relief="flat", padx=20, pady=7,
-                              state="disabled")
-    create_button.pack(pady=5)
-    login_status = tk.Label(root, text="", bg="#202225", fg="#b9bbbe")
-    login_status.pack(pady=4)
-    nick_entry.bind("<KeyRelease>", check_changed)
-    nick_entry.bind("<<Paste>>", lambda e: root.after_idle(check_changed))
-    nick_entry.bind("<Return>", lambda e: login_button.invoke() if login_button["state"] == "normal" else None)
-    check_changed()
     root.after(100, receive_login_results)
 
 nick_entry.bind("<KeyRelease>", check_changed)
